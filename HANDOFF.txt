@@ -1,0 +1,118 @@
+HANDOFF: moving-platform prototype (stage 1)
+=============================================
+For the Claude on the user's PC. Written Dec 16, 2026.
+
+0. WHAT IS AND ISN'T COMPILED
+-----------------------------
+- COMPILED AND TESTED HERE: everything under src/main/java/.../core/
+  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver) and the two test
+  classes under src/test. Compiled with javac --release 8, 14 JUnit tests pass.
+  This code has no Minecraft imports.
+- NOT COMPILED: everything else (entity, deck, client, command, the mod class).
+  This environment can't reach Forge's maven, so it was written against my
+  knowledge of the 1.12.2 / stable_39 API. Expect a handful of name fixes.
+- NOT RUN IN-GAME AT ALL. Nothing here proves players or mobs can stand on the
+  deck in Minecraft. Only the maths is proven.
+
+1. BUILD
+--------
+Needs JDK 8 (ForgeGradle 2.3 will not run on 9+). Set JAVA_HOME to it.
+
+  ./gradlew setupDecompWorkspace
+  ./gradlew test          (should print 14 tests passing)
+  ./gradlew build         (jar in build/libs/)
+  ./gradlew runClient     (or import into the IDE and use its run configs)
+
+The wrapper is Gradle 4.9. If the wrapper jar gives trouble, regenerate it with
+any local Gradle: `gradle wrapper --gradle-version 4.9`.
+
+2. API NAMES TO CHECK FIRST IF IT DOESN'T COMPILE
+--------------------------------------------------
+- deck/DeckEvents: GetCollisionBoxesEvent getters getEntity(), getAabb(),
+  getCollisionBoxesList(). Entity can be null (e.g. falling blocks): handled.
+- deck/DeckEvents: reflection on NetHandlerPlayServer "floatingTickCount" /
+  "field_147365_f". The SRG name is from memory. If wrong, the only effect is
+  that a player standing on a moving deck may get kicked for flying on a
+  server with allow-flight=false. Look it up in the MCP mappings and fix.
+- deck/DeckTicker: World#collidesWithAnyBlock(AxisAlignedBB) and
+  Entity#move(MoverType, double, double, double).
+- ModEntities: EntityEntryBuilder.create().entity().id().name().tracker().
+- command/CommandDeck: EnumFacing#getFrontOffsetX/Z (stable_39 name; newer
+  mappings call it getXOffset).
+- client/RenderMovingPlatform: BlockModelRenderer#renderModel(IBlockAccess,
+  IBakedModel, IBlockState, BlockPos, BufferBuilder, boolean). Modelled on
+  vanilla RenderFallingBlock.
+
+3. LAYOUT
+---------
+core/      pure maths, no Minecraft. Tested.
+  CarrySolver   decides how far each entity moves with the deck each tick
+  PingPongPath  the deck's back-and-forth route; position = f(tick)
+  DeckGeometry  the deck's block boxes in local coordinates
+deck/      Forge glue: collision event, per-tick carrying, registry of decks
+entity/    EntityMovingPlatform (5x5 oak planks by default, saves to NBT)
+client/    renderer, client tick hook
+command/   /ivdeck
+
+How it works in one paragraph: the deck's boxes are added to vanilla
+collision through GetCollisionBoxesEvent, so entities walk on it with vanilla
+code. At the end of every tick (server world tick and client tick), each deck
+moves to its next position and carries what's on it. The client carries its
+own player, the server carries mobs and items and never moves players (1.12
+players are client-authoritative). See AUDIT.md section 6.
+
+4. HEADLESS TESTS (already passing here)
+----------------------------------------
+DeckSimulationTest runs 5 simulated 0.6x1.8 bodies with vanilla-like gravity,
+jumping, friction and a Y-X-Z collision sweep on decks moving sideways, up,
+diagonally, fast (0.5 blocks/tick), steeply, and 29 million blocks from spawn,
+over 20 random seeds. It checks: nobody slides off, sinks into the deck, gets
+launched, or drifts while standing still. Also: a deck passing overhead leaves
+bodies alone, a deck edge pushes rather than swallows, a jump lands in place.
+
+5. IN-GAME TEST PLAN (the real acceptance test)
+-----------------------------------------------
+Setup: creative or op. Fly a few blocks up into open air first, because the
+deck ignores terrain and will pass through blocks.
+
+  /ivdeck spawn                    5x5 deck under you, moves 16 blocks the way
+                                   you face at 0.1 blocks/tick, pauses, returns
+  /ivdeck spawn 16 0.3             faster
+  /ivdeck spawn 8 0.1 up           elevator
+  /ivdeck clear                    removes all decks in the world
+
+Single player first, then a dedicated server with allow-flight=false:
+  a. Stand still while it moves and pauses. Pass: no sliding, no jitter.
+  b. Walk, sprint, jump, sneak to the edges. Pass: land where you'd expect.
+  c. Elevator mode, up and down. Pass: no sinking in, no bouncing, no kick.
+  d. Two players aboard, hitting each other. Pass: knockback looks normal, no
+     rubberbanding for either player.
+  e. Guard mob: spawn a vindicator or zombie on the deck and let it fight a
+     player aboard. Pass: it stays on and keeps fighting.
+     Mob steering on the deck is a stopgap (it walks straight at its target
+     when both are on the same deck); real pathfinding isn't built.
+  f. Drop items on the deck. Pass: they ride along.
+  g. Save, quit, reload. Pass: deck comes back at the same point in its route.
+  h. Spawn 10+ decks and watch TPS (F3 / a profiler). Pass: no visible cost
+     with players nowhere near them.
+
+Report what fails with the mode, speed and what you saw.
+
+6. KNOWN LIMITATIONS (expected, not bugs)
+-----------------------------------------
+- Other players and mobs on a moving deck may look slightly behind the deck
+  on your screen (vanilla 3-tick entity smoothing). Cosmetic. Fix later by
+  syncing positions relative to the deck.
+- Nothing stops the deck crushing you against a ceiling, and moving up into
+  you from below only works for things already standing on it.
+- The deck passes through terrain.
+- The server trusts the client about player collision with decks.
+- No step sounds on the deck. Ridden horses/boats on a deck aren't handled.
+  Arrows aren't carried. No rotation yet.
+
+7. RULES FOR WHOEVER CONTINUES
+------------------------------
+- Don't change TQR's code. TQR integration is optional and separate, later.
+- Don't add a dependency on immersive-library unless the user says so.
+- If you port code from MovingWorld, keep its Apache 2.0 notice and the MIT
+  notice for Archimedes' Ships (see THIRD_PARTY_NOTICES.md and AUDIT.md).

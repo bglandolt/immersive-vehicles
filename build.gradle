@@ -1,0 +1,50 @@
+// Forge 1.12.2 build, based on the official 14.23.5.2860 MDK, with https repositories.
+// Needs Java 8 (JAVA_HOME pointing at a JDK 8). Not run in the cloud session that wrote it:
+// the Forge and Mojang servers were not reachable there. See HANDOFF.txt.
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net/' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT'
+    }
+}
+apply plugin: 'net.minecraftforge.gradle.forge'
+
+version = mod_version
+group = 'com.bglandolt.immersivevehicles'
+archivesBaseName = 'immersivevehicles-1.12.2'
+
+sourceCompatibility = targetCompatibility = '1.8'
+compileJava {
+    sourceCompatibility = targetCompatibility = '1.8'
+    options.encoding = 'UTF-8'
+}
+
+minecraft {
+    version = '1.12.2-14.23.5.2860'
+    runDir = 'run'
+    mappings = 'stable_39'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Core deck maths tests (no Minecraft needed): ./gradlew test
+    testCompile 'junit:junit:4.12'
+}
+
+processResources {
+    inputs.property 'version', project.version
+    inputs.property 'mcversion', project.minecraft.version
+    from(sourceSets.main.resources.srcDirs) {
+        include 'mcmod.info'
+        expand 'version': project.version, 'mcversion': project.minecraft.version
+    }
+    from(sourceSets.main.resources.srcDirs) {
+        exclude 'mcmod.info'
+    }
+}

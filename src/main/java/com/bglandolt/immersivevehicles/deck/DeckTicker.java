@@ -1,0 +1,111 @@
+package com.bglandolt.immersivevehicles.deck;
+
+import com.bglandolt.immersivevehicles.core.Box;
+import com.bglandolt.immersivevehicles.core.CarrySolver;
+import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.Vec3;
+import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.MoverType;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.item.EntityXPOrb;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.util.math.AxisAlignedBB;
+import net.minecraft.world.World;
+
+import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Moves decks and carries what stands on them. Runs once per world per tick, at the END of the
+ * tick, after every entity (players and mobs included) has done its own movement against the
+ * deck's start-of-tick position. That ordering is what the headless tests check
+ * (DeckSimulationTest) and it makes the carry independent of entity update order.
+ *
+ * Who carries whom:
+ * <ul>
+ * <li>Server: every carryable non-player entity (mobs, items, XP orbs).</li>
+ * <li>Client: the local player, plus items and XP orbs (cosmetic). In Minecraft 1.12 the client
+ * owns its player's position and the server checks it; carrying players on the server would fight
+ * the client and cause rubberbanding. Other players and mobs arrive on the client from the server
+ * as usual.</li>
+ * </ul>
+ * Cost: nothing for worlds without decks; otherwise one entity query per deck per tick.
+ */
+public final class DeckTicker {
+    private DeckTicker() {}
+
+    public static void tickWorld(World world, @Nullable EntityPlayer localPlayer) {
+        List<EntityMovingPlatform> decks = DeckRegistry.get(world);
+        if (decks.isEmpty()) return;
+        for (EntityMovingPlatform deck : new ArrayList<>(decks)) {
+            if (deck.isDead || !deck.hasPath() || !deck.updatedThisTick) {
+                deck.ticksSinceWorldUpdate++;
+                continue;
+            }
+            deck.updatedThisTick = false;
+            Vec3 oldO = deck.advance();
+            Vec3 newO = deck.getOrigin();
+            carryAll(world, deck, oldO, newO, localPlayer);
+        }
+        DeckRegistry.prune(world);
+    }
+
+    private static void carryAll(World world, EntityMovingPlatform deck, Vec3 oldO, Vec3 newO,
+                                 @Nullable EntityPlayer localPlayer) {
+        DeckGeometry g = deck.getGeometry();
+        Box a = g.worldBounds(oldO).union(g.worldBounds(newO));
+        AxisAlignedBB query = new AxisAlignedBB(a.minX - 1, a.minY - 1, a.minZ - 1,
+                a.maxX + 1, a.maxY + CarrySolver.AIR_CARRY_HEIGHT + 2, a.maxZ + 1);
+        Set<Integer> now = new HashSet<>();
+        Set<Integer> seen = new HashSet<>();
+        for (Entity e : world.getEntitiesWithinAABBExcludingEntity(deck, query)) {
+            seen.add(e.getEntityId());
+            if (isCarryable(world, e, localPlayer)) carry(deck, oldO, newO, e, now);
+        }
+        // Entities carried last tick but now high above the deck (mid-jump on a falling deck).
+        for (Integer id : deck.attached) {
+            if (seen.contains(id)) continue;
+            Entity e = world.getEntityByID(id);
+            if (e != null && isCarryable(world, e, localPlayer)) carry(deck, oldO, newO, e, now);
+        }
+        deck.attached = now;
+    }
+
+    static boolean isCarryable(World world, Entity e, @Nullable EntityPlayer localPlayer) {
+        if (e.isDead || e.noClip || e.isRiding()) return false; // riders follow their mount
+        if (e instanceof EntityMovingPlatform) return false;
+        if (world.isRemote) {
+            // Client: its own player (the client owns that position), plus items and XP orbs, which
+            // the client simulates between server updates and would otherwise visibly slide.
+            if (e == localPlayer) return !localPlayer.isSpectator();
+            return e instanceof EntityItem || e instanceof EntityXPOrb;
+        }
+        // Server: everything physical except players, whose clients carry them.
+        if (e instanceof EntityPlayer) return false;
+        return e instanceof EntityLivingBase || e instanceof EntityItem || e instanceof EntityXPOrb;
+    }
+
+    private static void carry(EntityMovingPlatform deck, Vec3 oldO, Vec3 newO, Entity e, Set<Integer> now) {
+        int id = e.getEntityId();
+        CarrySolver.Result r = CarrySolver.solve(deck.getGeometry(), oldO, newO,
+                McBox.of(e.getEntityBoundingBox()), deck.attached.contains(id));
+        if (r.moves()) apply(e, r);
+        if (r.attached()) now.add(id);
+    }
+
+    private static void apply(Entity e, CarrySolver.Result r) {
+        AxisAlignedBB target = e.getEntityBoundingBox().offset(r.dx, r.dy, r.dz);
+        if (!e.world.collidesWithAnyBlock(target)) {
+            // Exact move: keeps the entity's position relative to the deck bit-for-bit.
+            e.setPosition(e.posX + r.dx, e.posY + r.dy, e.posZ + r.dz);
+        } else {
+            // World terrain in the way: let vanilla collision stop the entity against it.
+            e.move(MoverType.SHULKER_BOX, r.dx, r.dy, r.dz);
+        }
+    }
+}

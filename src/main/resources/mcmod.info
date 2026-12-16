@@ -1,0 +1,13 @@
+[
+  {
+    "modid": "immersivevehicles",
+    "name": "Immersive Vehicles (working name)",
+    "description": "Moving-structure engine for airships, ships, ferries and platforms. Stage 1 prototype: a moving 5x5 platform.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "",
+    "authorList": [],
+    "credits": "Design informed by MovingWorld and Davinci's Vessels (Apache 2.0) and Archimedes' Ships (MIT). See THIRD_PARTY_NOTICES.md.",
+    "dependencies": []
+  }
+]
