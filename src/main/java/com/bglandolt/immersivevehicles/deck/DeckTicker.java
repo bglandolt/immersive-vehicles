@@ -66,12 +66,15 @@ public final class DeckTicker {
         for (Entity e : world.getEntitiesWithinAABBExcludingEntity(deck, query)) {
             seen.add(e.getEntityId());
             if (isCarryable(world, e, localPlayer)) carry(deck, oldO, newO, e, now);
+            else if (isServerPlayerAboard(world, e)) trackServerPlayer(deck, oldO, newO, e, now);
         }
         // Entities carried last tick but now high above the deck (mid-jump on a falling deck).
         for (Integer id : deck.attached) {
             if (seen.contains(id)) continue;
             Entity e = world.getEntityByID(id);
-            if (e != null && isCarryable(world, e, localPlayer)) carry(deck, oldO, newO, e, now);
+            if (e == null) continue;
+            if (isCarryable(world, e, localPlayer)) carry(deck, oldO, newO, e, now);
+            else if (isServerPlayerAboard(world, e)) trackServerPlayer(deck, oldO, newO, e, now);
         }
         deck.attached = now;
     }
@@ -95,7 +98,41 @@ public final class DeckTicker {
         CarrySolver.Result r = CarrySolver.solve(deck.getGeometry(), oldO, newO,
                 McBox.of(e.getEntityBoundingBox()), deck.attached.contains(id));
         if (r.moves()) apply(e, r);
-        if (r.attached()) now.add(id);
+        if (r.attached()) {
+            now.add(id);
+            creditDeckDrop(e, oldO, newO);
+        }
+    }
+
+    private static boolean isServerPlayerAboard(World world, Entity e) {
+        return !world.isRemote && e instanceof EntityPlayer && !e.isDead && !e.isRiding()
+                && !((EntityPlayer) e).isSpectator();
+    }
+
+    /**
+     * Server-side players aren't moved here (their client carries them), but the server still
+     * counts their fall distance from the positions the client sends, and those include the deck's
+     * own descent. Without this, jumping on a fast-descending deck would hurt on landing.
+     */
+    private static void trackServerPlayer(EntityMovingPlatform deck, Vec3 oldO, Vec3 newO, Entity e,
+                                          Set<Integer> now) {
+        int id = e.getEntityId();
+        double height = deck.attached.contains(id) ? CarrySolver.ATTACHED_MAX_HEIGHT : CarrySolver.AIR_CARRY_HEIGHT;
+        if (CarrySolver.isOnOrAbove(deck.getGeometry(), newO, McBox.of(e.getEntityBoundingBox()), height)) {
+            now.add(id);
+            creditDeckDrop(e, oldO, newO);
+        }
+    }
+
+    /**
+     * Fall distance should be measured relative to the deck. Take off however far the deck itself
+     * dropped this tick, so a hop on a descending elevator doesn't count as a long fall, while a
+     * real fall onto the deck still does. (Lesson from Immersive Vehicles, which zeroes fall
+     * distance when it carries an entity; this keeps genuine falls instead.)
+     */
+    private static void creditDeckDrop(Entity e, Vec3 oldO, Vec3 newO) {
+        double drop = oldO.y - newO.y;
+        if (drop > 0 && e.fallDistance > 0) e.fallDistance = (float) Math.max(0, e.fallDistance - drop);
     }
 
     private static void apply(Entity e, CarrySolver.Result r) {

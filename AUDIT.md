@@ -115,3 +115,31 @@ What was proven here: the deck maths and carrying, in a headless simulation with
 3. **Licence for this project.** Anything permissive (Apache 2.0, MIT) works with the upstream licences.
 4. **Depend on immersive-library or not.** I haven't added that dependency.
 5. **Package name.** Currently `com.bglandolt.immersivevehicles`.
+
+## 8. Lessons from the existing Immersive Vehicles mod
+
+Added Dec 16, 2026. Read from DonBruce64/MinecraftTransportSimulator, master @54076359 (2026-12-14): the shared `mccore` code and the `mcinterfaceforge1122` layer. This is the mod still sold as Immersive Vehicles (formerly Minecraft Transport Simulator), so its name and the id `mts` are taken.
+
+### Licence: ideas only, no code
+
+- Its `LICENCE.md` (the "Immersive Vehicles General Public License", Jan 2024) forbids public derivative works. Clause 6 lets you reuse parts of its code only in works that **don't** do the same thing, and says code can only be used "for functional purposes that it was not originally created for". A moving-vehicle mod is exactly the same thing, so **we can't copy any of its code**, even with credit.
+- Before 2024 the repo had no licence file at all, which means all rights reserved. The licence also claims former versions.
+- Reading it to learn how it solved a problem is fine. Nothing below was copied. The fall-distance change in our code is our own, different approach.
+
+### How it lets players stand on moving vehicles
+
+| Topic | What Immersive Vehicles does | What it means for us |
+|---|---|---|
+| Collision boxes | Returns a custom `AxisAlignedBB` subclass from `getCollisionBoundingBox()` that checks every box of the vehicle. Vanilla's entity-collision pass then sees all the boxes. It also raises `World.MAX_ENTITY_RADIUS` so big vehicles are found. | Confirms that vanilla collision can carry this with no coremod. Ours adds boxes through `GetCollisionBoxesEvent` instead, which needs no radius change and avoids the subclass tricks. Keep ours. |
+| Coremod | None on 1.12.2. | Same as ours. Good sign for pack compatibility. |
+| Carrying | After the vehicle moves, it looks for entities whose feet are within 0.5 of a box top and moves them by the vehicle's movement, **including rotating them around the vehicle and turning their yaw** when it turns. It picks the highest box when several are under the feet, and skips entities moving up (mid-jump). It sets `onGround` and `fallDistance = 0`. | Same core idea as our `CarrySolver`. The rotate-and-turn-yaw step is the model for our rotation stage. Their "skip if moving up" drops jumpers; ours keeps carrying jumpers sideways, which the headless tests show lands them in place. |
+| Overlap recovery | If an entity ends up slightly inside a box from the side (up to 0.5), it is nudged out sideways. If it's under a box while moving up, it is put just below it. | We push sideways but don't handle ceilings or crushing yet. Their small-overlap nudge is a cheap model for that later. |
+| Server rubberbanding | On the server, it removes vehicle boxes **only** from the two checks `NetHandlerPlayServer` uses to judge a player's position. It still collides players with vehicles in the server's `player.move`. | Ours removes deck boxes from all server-side player collision. That's simpler and avoids both "moved wrongly" checks, not just one, because the server can't disagree with the client about the deck. Keep ours, but if server-side player collision with decks is ever needed (for example, anti-cheat), their narrower filter is the pattern to use. |
+| Moving players | Carries players on both client and server. | We carry players only on their own client. Both work in 1.12. Ours avoids the two sides fighting. |
+| Vehicle sync | The server sends how far the vehicle has moved since it spawned, and the client blends towards it while running its own physics. Their own notes say this rubberbands when TPS drops or the network is bad. | Our deck uses a fixed route, so we only sync a tick counter. When decks get player-driven movement, their "send total movement, blend on the client" approach is the one to study, and its weakness is known. |
+| Mobs | No pathfinding on vehicles. Mobs are just carried. | Nothing to learn for the guard mob. Our steering stopgap is already beyond what they have. |
+| Saving | The vehicle lives in the entity's NBT, rebuilt from its pack definition on load. If loading fails, the entity is removed ("Did a pack change?"). | Same weakness as MovingWorld. Our later block-ship format should keep a recovery copy. |
+
+### One change made from this
+
+Immersive Vehicles resets fall distance when it carries something, because a descending vehicle otherwise counts as falling. Ours had the same gap: on a fast-descending elevator, a player or mob who jumps would have taken fall damage on landing. I added a small fix in `deck/DeckTicker`: while an entity is on or above a deck, the deck's own drop that tick is subtracted from its fall distance. Real falls onto a deck still hurt. It covers mobs, and server-side players (whose fall distance the server counts from positions the client sends). Not compiled, not tested in-game.

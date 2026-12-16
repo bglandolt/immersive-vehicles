@@ -85,6 +85,9 @@ Single player first, then a dedicated server with allow-flight=false:
   a. Stand still while it moves and pauses. Pass: no sliding, no jitter.
   b. Walk, sprint, jump, sneak to the edges. Pass: land where you'd expect.
   c. Elevator mode, up and down. Pass: no sinking in, no bouncing, no kick.
+     Also /ivdeck spawn 16 0.5 up, then jump while it goes down, in survival.
+     Pass: no fall damage. Then fly 10 blocks up and drop onto the deck.
+     Pass: you do take fall damage (deck-relative fall distance, DeckTicker).
   d. Two players aboard, hitting each other. Pass: knockback looks normal, no
      rubberbanding for either player.
   e. Guard mob: spawn a vindicator or zombie on the deck and let it fight a
