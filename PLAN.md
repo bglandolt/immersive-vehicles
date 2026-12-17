@@ -48,13 +48,23 @@ Each stage ends with something you can test in-game. Later stages may change as 
 | 2 | **Any block shape** | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
 | 3 | **Load a .rcst file** | `/…spawn <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
 | 4 | **Turning (yaw)** | The structure turns while people stand on it. Riders turn with it, and the camera turns smoothly | Vanilla collision only knows boxes that are square to the world. Needs a design spike (see below) |
-| 5 | **Steering and sailing** | Stand at a helm block and steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
+| 5 | **Steering and sailing** | Use the captain's wheel block to steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
 | 6 | **Floating and rocking** | A boat sits at the waterline, bobs and rocks with waves, and people stay standing | Tilted floors don't exist in vanilla collision (see below) |
 | 7 | **Airships** | Balloon or lift blocks give lift; rise, sink and sail in the air | Mostly stage 5 and 6 work reused |
 | 7b | **Crashing** | Fly a blimp into the ground or a hill hard enough and it explodes like TNT where it hits | Deciding what the explosion breaks, and what's left of the blimp (see below) |
 | 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
 
 Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
+
+### Stage 5: the captain's wheel
+
+From the user (Dec 17): boats and blimps are both steered with a captain's wheel, which is a block.
+
+- One **captain's wheel block** for every vehicle. It's placed as part of the structure (built in the world, or already in a .rcst file), so it moves with the vehicle.
+- Right-click it to take the wheel, and sneak or right-click again to let go. While at the wheel, movement keys steer and set speed. On a blimp, jump and sneak (or two extra keys) rise and sink.
+- The player at the wheel stays standing on the deck, not seated, so they move with the deck like everyone else.
+- A vehicle with no captain's wheel can't be steered. One with several uses whichever wheel someone is holding.
+- The wheel animates (spins) as it steers.
 
 ### Stage 4 design spike: turning
 
@@ -80,7 +90,7 @@ Minecraft water is flat and its collision can't tilt. The proposal:
 From the user (Dec 17): a blimp floats around in the sky, you can fly it, and crashing it into the ground blows up like TNT where it hits.
 
 - **Floating:** lift blocks (a balloon) hold it at a height it drifts around, with gentle sway like the boat. People can walk on its gondola as on any deck.
-- **Flying:** the helm from stage 5 adds up and down. Steering, speed and turning reuse stages 4 and 5.
+- **Flying:** the same captain's wheel as the boat, plus up and down. Steering, speed and turning reuse stages 4 and 5.
 - **Crash detection:** each tick, the server checks whether the blimp's hull would move into terrain. If it hits faster than a set speed, that's a crash. Below that speed it just stops, so gentle landings are safe.
 - **Explosion:** at the point of contact, using vanilla's explosion (`World.newExplosion`), so it behaves exactly like TNT. Its strength grows with crash speed, from a small pop up to about TNT strength.
 - **Riders** take explosion damage like anyone near TNT.
