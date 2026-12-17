@@ -1,0 +1,84 @@
+# Plan: from a walkable platform to a sailing .rcst ship
+
+Written Dec 17, 2026. Plan only: nothing here is built yet except stage 1.
+
+## Main goal (from the user)
+
+Load a Recurrent Complex structure file (`.rcst`) and turn it into a vehicle, such as an airship or a boat. A boat rocks against the waves, players can sail it, and people can still stand, walk and fight on its deck while it moves.
+
+## What a .rcst file is
+
+Researched from Recurrent Complex's 1.12 source (Ivorforce/RecurrentComplex, branch 1.12, last commit Nov 2022) and its block library IvToolkit (Ivorforce/IvToolkit, branch 1.12).
+
+- A `.rcst` file is a **zip** with two entries:
+  - `structure.json`: generation settings (where it spawns, rotatable or mirrorable, block "transformers" that randomly swap blocks, and so on). A vehicle mostly doesn't need these.
+  - `worldData.nbt`: gzip-compressed NBT holding the blocks, plus `tileEntities` (chests, signs and the like, with their NBT) and `entities` (item frames, mobs and the like).
+- The blocks are in `worldData.nbt` → `blockCollection`:
+  - `width`, `height`, `length` give the size of the box.
+  - `mapping` is a list of block registry names (for example `minecraft:planks`). Because it uses names rather than numeric IDs, it survives modpack changes, unlike MovingWorld's format.
+  - `blocks` holds one index into `mapping` per position, bit-packed (`blocksCompressed` → `data_bytes`, `data_bitLength`, `data_length`). Older files use `blockBytes` or `blockInts`.
+  - `metadata` is a byte array with one metadata value per position.
+  - Position order is `index = (z * height + y) * width + x`.
+- Recurrent Complex has special marker blocks (empty space, solid space, and others). When building a vehicle these become air, except "solid space", which can count as hull for buoyancy.
+
+**Licences.** Recurrent Complex's repo is MIT (Copyright 2022 Lukas Tenbrink). Its 1.12 branch has no licence file of its own. IvToolkit's 1.12 files say Apache 2.0, and its repo is MIT. Either way they're permissive. The plan is still to **write our own small reader**: the file format is simple, and our own reader means Recurrent Complex doesn't have to be installed. If we copy IvToolkit's bit-unpacker, keep its Apache notice.
+
+## How a .rcst feeds our engine
+
+```
+.rcst (zip) ──read──▶ block grid (state per position) + tile NBT + entity NBT
+                         │ drop air and RC marker blocks
+                         ▼
+                  Vehicle structure  ──▶ collision boxes (per block, deck-local)
+                                     ──▶ renderer (all blocks, cached)
+                                     ──▶ mass, hull and buoyancy points
+                                     ──▶ saved with the vehicle entity
+```
+
+The deck we have today is a "structure" of 25 plank blocks. Stage 2 generalises it to any block grid. The .rcst reader is then just one more way to fill that grid, next to "build it in the world and assemble it".
+
+## Stages
+
+Each stage ends with something you can test in-game. Later stages may change as earlier ones teach us things.
+
+| # | Stage | What you can do at the end | Main risk |
+|---|---|---|---|
+| 1 | **Walkable moving platform** (built, not yet compiled or tested in-game) | Two players and a guard walk, jump and fight on a 5x5 deck moving on a fixed route | First compile and in-game test on your PC |
+| 1b | Riders synced relative to the deck (only if 1 shows other players trailing behind) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
+| 2 | **Any block shape** | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
+| 3 | **Load a .rcst file** | `/…spawn <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
+| 4 | **Turning (yaw)** | The structure turns while people stand on it. Riders turn with it, and the camera turns smoothly | Vanilla collision only knows boxes that are square to the world. Needs a design spike (see below) |
+| 5 | **Steering and sailing** | Stand at a helm block and steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
+| 6 | **Floating and rocking** | A boat sits at the waterline, bobs and rocks with waves, and people stay standing | Tilted floors don't exist in vanilla collision (see below) |
+| 7 | **Airships** | Balloon or lift blocks give lift; rise, sink and sail in the air | Mostly stage 5 and 6 work reused |
+| 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
+
+Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
+
+### Stage 4 design spike: turning
+
+Vanilla collision only works with boxes that are square to the world. A turned ship's blocks aren't. Two options to try before committing:
+
+1. **Collide in the ship's own frame.** Treat each player or mob as an upright cylinder, which looks the same from any angle. Do their collision against the ship in the ship's own coordinates, where every block is square again, and add the result to vanilla's. Clean and exact for turning, but more of our own collision code.
+2. **Approximate.** Cover each turned block with the nearest world-square box. Simple, but walls feel a little thick at 45° and floors get small steps at the edges.
+
+Option 1 is the likely winner. Carrying riders while turning follows Immersive Vehicles' idea: swing each rider around the ship's centre and turn their facing by the same amount.
+
+### Stage 6 design: rocking on waves with people standing
+
+Minecraft water is flat and its collision can't tilt. The proposal:
+
+- **The deck's walkable floor stays level for collision.** The rocking is real for rendering and for where riders are placed. Each tick, a rider's height is set to where the tilted deck surface is under their feet, using the same carry step as today.
+- **Keep angles gentle**, about 3 to 8 degrees, scaled by weather. At those angles, standing on a level floor while the deck you see tilts is hard to notice, and nobody slides.
+- **Waves come from a formula of world time and position**, so every client and the server agree with no extra packets, the same trick the stage 1 deck uses. Rain and thunder make them bigger.
+- **Buoyancy** samples the formula at points along the hull to get heave (up and down), pitch and roll.
+- Vanilla water stays flat, so the waves themselves aren't visible. Optional later: spray particles, or tying the wave size to a shader from your immersive-library mod (only if you say so; no dependency is added now).
+
+## Decisions for you
+
+1. **Where .rcst files come from.** Options: a folder of ours under `config/`, Recurrent Complex's own structures folder when it's installed, or both.
+2. **Does Recurrent Complex need to be installed?** The plan says no: we read the file ourselves.
+3. **Random block swaps.** Should a .rcst's "transformers" (random block swaps) apply when it becomes a vehicle? The plan says no: the vehicle matches the saved blocks.
+4. **Size limit** for a vehicle, to protect TPS. Suggest starting at 32x32x32.
+5. **Wave look.** Is rocking with flat-looking water OK, or do you want visible waves, which means a shader?
+6. Still open from before: mod name, project licence, and the immersive-library dependency.
