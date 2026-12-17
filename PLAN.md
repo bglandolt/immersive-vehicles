@@ -51,6 +51,7 @@ Each stage ends with something you can test in-game. Later stages may change as 
 | 5 | **Steering and sailing** | Stand at a helm block and steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
 | 6 | **Floating and rocking** | A boat sits at the waterline, bobs and rocks with waves, and people stay standing | Tilted floors don't exist in vanilla collision (see below) |
 | 7 | **Airships** | Balloon or lift blocks give lift; rise, sink and sail in the air | Mostly stage 5 and 6 work reused |
+| 7b | **Crashing** | Fly a blimp into the ground or a hill hard enough and it explodes like TNT where it hits | Deciding what the explosion breaks, and what's left of the blimp (see below) |
 | 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
 
 Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
@@ -74,6 +75,18 @@ Minecraft water is flat and its collision can't tilt. The proposal:
 - **Buoyancy** samples the formula at points along the hull to get heave (up and down), pitch and roll.
 - **Decided (Dec 17, user):** the boat just sways in the water. We add no wave shader; players who want visible waves can install their own shader.
 
+### Stage 7 and 7b: the blimp
+
+From the user (Dec 17): a blimp floats around in the sky, you can fly it, and crashing it into the ground blows up like TNT where it hits.
+
+- **Floating:** lift blocks (a balloon) hold it at a height it drifts around, with gentle sway like the boat. People can walk on its gondola as on any deck.
+- **Flying:** the helm from stage 5 adds up and down. Steering, speed and turning reuse stages 4 and 5.
+- **Crash detection:** each tick, the server checks whether the blimp's hull would move into terrain. If it hits faster than a set speed, that's a crash. Below that speed it just stops, so gentle landings are safe.
+- **Explosion:** at the point of contact, using vanilla's explosion (`World.newExplosion`), so it behaves exactly like TNT. Its strength grows with crash speed, from a small pop up to about TNT strength.
+- **Riders** take explosion damage like anyone near TNT.
+
+Choices for this stage (added to the list below): whether the explosion breaks terrain blocks, or only hurts and knocks things back (servers often want the second, and vanilla's `mobGriefing` rule could decide it); and what happens to the blimp afterwards: destroyed, dropped as items, or broken into loose falling blocks.
+
 ## Decisions for you
 
 1. **Where .rcst files come from.** Options: a folder of ours under `config/`, Recurrent Complex's own structures folder when it's installed, or both.
@@ -81,4 +94,5 @@ Minecraft water is flat and its collision can't tilt. The proposal:
 3. **Random block swaps.** Should a .rcst's "transformers" (random block swaps) apply when it becomes a vehicle? The plan says no: the vehicle matches the saved blocks.
 4. **Size limit** for a vehicle, to protect TPS. Suggest starting at 32x32x32.
 5. ~~Wave look~~: decided Dec 17. The boat sways on normal water, and visible waves are left to players' own shaders.
-6. Still open from before: mod name, project licence, and the immersive-library dependency.
+6. **Crash explosions:** do they break terrain blocks or only hurt and knock back, and what's left of the blimp afterwards?
+7. Still open from before: mod name, project licence, and the immersive-library dependency.
