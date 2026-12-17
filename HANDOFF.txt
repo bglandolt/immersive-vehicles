@@ -90,6 +90,11 @@ Single player first, then a dedicated server with allow-flight=false:
      Pass: you do take fall damage (deck-relative fall distance, DeckTicker).
   d. Two players aboard, hitting each other. Pass: knockback looks normal, no
      rubberbanding for either player.
+     Also walk off the front edge while it moves, and knock each other off.
+     Pass: you carry on with the deck's speed for a moment, not stop dead.
+     Watch whether the other player looks like they trail behind the deck.
+     If it's noticeable, the fix is in AUDIT.md section 9 (riders synced
+     relative to the deck).
   e. Guard mob: spawn a vindicator or zombie on the deck and let it fight a
      player aboard. Pass: it stays on and keeps fighting.
      Mob steering on the deck is a stopgap (it walks straight at its target

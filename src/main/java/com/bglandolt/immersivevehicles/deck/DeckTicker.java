@@ -76,7 +76,28 @@ public final class DeckTicker {
             if (isCarryable(world, e, localPlayer)) carry(deck, oldO, newO, e, now);
             else if (isServerPlayerAboard(world, e)) trackServerPlayer(deck, oldO, newO, e, now);
         }
+        keepMomentumOnLeaving(world, deck, oldO, newO, now, localPlayer);
         deck.attached = now;
+    }
+
+    /**
+     * Something that was riding the deck last tick and isn't now (walked or was knocked off the
+     * edge, or rose too far above it) keeps the deck's speed, so it doesn't stop dead in mid-air
+     * while the deck carries on. Air drag then slows it as usual. Idea from Immersive Vehicles,
+     * written fresh. Players get this on their own client, mobs and items on the server.
+     */
+    private static void keepMomentumOnLeaving(World world, EntityMovingPlatform deck, Vec3 oldO, Vec3 newO,
+                                              Set<Integer> now, @Nullable EntityPlayer localPlayer) {
+        double dx = newO.x - oldO.x, dy = newO.y - oldO.y, dz = newO.z - oldO.z;
+        if (dx == 0 && dy == 0 && dz == 0) return;
+        for (Integer id : deck.attached) {
+            if (now.contains(id)) continue;
+            Entity e = world.getEntityByID(id);
+            if (e == null || !isCarryable(world, e, localPlayer)) continue; // never server-side players
+            e.motionX += dx;
+            e.motionY += dy;
+            e.motionZ += dz;
+        }
     }
 
     static boolean isCarryable(World world, Entity e, @Nullable EntityPlayer localPlayer) {

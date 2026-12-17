@@ -143,3 +143,84 @@ Added Dec 16, 2026. Read from DonBruce64/MinecraftTransportSimulator, master @54
 ### One change made from this
 
 Immersive Vehicles resets fall distance when it carries something, because a descending vehicle otherwise counts as falling. Ours had the same gap: on a fast-descending elevator, a player or mob who jumps would have taken fall damage on landing. I added a small fix in `deck/DeckTicker`: while an entity is on or above a deck, the deck's own drop that tick is subtracted from its fall distance. Real falls onto a deck still hurt. It covers mobs, and server-side players (whose fall distance the server counts from positions the client sends). Not compiled, not tested in-game.
+
+## 9. Side-by-side: the reference mods against ours
+
+Added Dec 17, 2026, from the jars the user sent: `iv.jar` (Immersive Vehicles 25.0.0, id `mts`), `mw.jar` (MovingWorld 1.12-6.353), `da.jar` (Davinci's Vessels 1.12-6.355), and `FVTM-4.12.116` with its library `FCL-12.120` and `mixinbooter-12.7`. The class files were decompiled with CFR into a temp folder for reading only. Nothing from them is in this repo.
+
+The MovingWorld and Davinci's Vessels jars match the source audited above (for example, `ChunkCollisionHelper.onEntityMove` is still never called). The Immersive Vehicles jar is **newer than the public source** read in section 8: it has a separate `VehicleEntityCarrier` class, described below.
+
+### Licences
+
+| Mod | Licence | What we may do |
+|---|---|---|
+| Immersive Vehicles | Its own licence (section 8) | Ideas only. No code. |
+| MovingWorld | Apache 2.0, partly from MIT Archimedes' Ships | Port code with both notices kept. |
+| Davinci's Vessels | Apache 2.0, with CC BY-NC-SA history | Ideas, or port only parts that clearly come from MovingWorld. |
+| FVTM and FCL | "Fexcraft Common License for Modifications v1.2" (fexcraft.net/license?id=mods). Says "Copying of the Source files is forbidden", including use in other mods without permission. | Ideas only. No code. |
+| MixinBooter | A library mod already in the user's pack | Could be depended on later if we ever need mixins. Nothing needs them now. |
+
+### Features
+
+| | Ours (stage 1) | Immersive Vehicles | MovingWorld | Davinci's Vessels | FVTM |
+|---|---|---|---|---|---|
+| What moves | A 5x5 deck of blocks on a fixed back-and-forth route | Model-based cars, planes, boats, trains | Any assembled group of blocks (library) | Block ships built and sailed by players | Model-based cars, trucks, trains on its own rail system |
+| Players stand and walk on it while it moves | **Yes**, the core feature (headless-tested) | **Yes** | No (code exists, never called) | No (players are put in seats) | No (seats only) |
+| Mobs stand on it | **Yes**, carried on the server, with a simple chase stopgap | Yes, carried, no pathfinding | No | No (mobs fall through) | No |
+| Jumping on it | Carried sideways in the air, lands in place | Carried while within 2 blocks above, if already attached | No | No | No |
+| Step or get knocked off | Keeps the deck's speed (added in section 10) | Keeps the vehicle's speed | No | No | No |
+| Collision with the vehicle's shape | Per-block boxes added to vanilla collision through an event | Many boxes in one custom collision box | One box around the whole ship | Same, empty for mobs | Rotated boxes (OBB): pushes living things out by half the overlap each tick, no standing |
+| Rotation | Not yet | Yes: riders swing around with it and turn to match, smoothed per frame on the client | Rotation helpers for blocks and boxes | Yes, ships turn | Yes, vehicles turn; riders sit |
+| Keeping clients in step | Deck: a shared tick counter, so no lag. Riders on screen: vanilla's normal smoothing (looks slightly behind) | Vehicle: total movement sent, client blends. **Riders: sent as positions relative to the vehicle and placed relative to it on each client** | Position packets | Position packets | Position packets, rail positions |
+| Building a vehicle from placed blocks | Not yet | No (models) | **Yes**: flood fill, assembly, disassembly | Yes, via MovingWorld | No (models) |
+| Controls, engines, seats | Not yet | Full | Helm hooks | Helm, engines, sails, anchors, crates, beds, parachute | Full |
+| Saving | Deck size, block, route, tick in the entity's NBT | Entity NBT, rebuilt from pack data | Entity NBT, byte positions, numeric block IDs | Same as MovingWorld | Entity NBT |
+| Coremod or mixins | None | None on 1.12 | Coremod that starts a shaded old Mixin | Uses MovingWorld's | FCL uses MixinBooter mixins, only to store helper objects on entities |
+
+### Code, part by part
+
+**Carrying riders.**
+- **Ours** moves the deck at the end of each tick, after every entity has moved. `CarrySolver` then sorts each nearby entity into standing, in the air above, or pushed by the edge, and moves it by the deck's movement.
+- **Immersive Vehicles** (newer jar) does the same thing in a similar order. It counts you as standing within 0.1 of a box top, and as airborne up to 2 blocks above only if you were already attached. It carries the client's own player on the client, and mobs on the server.
+- The two match closely, and ours already covers fast and steep decks that its fixed limits don't (our tests run at 0.5 blocks per tick).
+
+**Riders seen by other players.**
+- This is the one place Immersive Vehicles is ahead of us.
+- After carrying, its server sends each carried mob's position *relative to the vehicle* to every client. Each client sends its own player's relative position to the server, which passes it on.
+- On each client, those entities are placed at that relative position on the vehicle, smoothed over 3 ticks, and then moved with the vehicle every tick. So other players and mobs stay fixed to the deck instead of trailing behind it.
+- This is our known cosmetic gap (HANDOFF section 6). **Worth building next** if the in-game test shows the trailing is noticeable. It's a small network message plus a client-side placer. I haven't built it, because it isn't a small fix and nothing has been run in-game yet.
+
+**Collision shape.**
+- **Ours** adds deck block boxes through `GetCollisionBoxesEvent`, only near decks.
+- **Immersive Vehicles** returns one big custom box from `getCollisionBoundingBox` that checks many sub-boxes, and raises vanilla's entity search radius to fit large vehicles.
+- **FVTM** doesn't let anything collide in vanilla's sense. It only pushes living things out of its rotated boxes each tick, which is why nobody can stand on FVTM vehicles.
+- Ours stays the best fit for walkable decks.
+
+**Server rubberbanding.**
+- **Ours** hides deck boxes from all server-side player collision.
+- **Immersive Vehicles** hides them only from the server's position check.
+- Ours avoids both kinds of reset (section 8).
+
+**Rotation (later stage).**
+- **Immersive Vehicles** rotates each rider's position around the vehicle by the rotation since last tick, turns their facing by the same yaw, and spreads the client player's turn across frames, so the camera turns smoothly.
+- That's the model for our rotation stage.
+- MovingWorld's `AABBRotator` and `RotationHelper` (portable) handle rotating the blocks themselves.
+
+**Assembly (later stage).**
+- MovingWorld's flood fill, assembler and disassembler are the only real option among these, and its licence allows porting.
+- Davinci's Vessels adds ship parts on top.
+- FVTM and Immersive Vehicles use models, not blocks, so there's nothing to take there.
+
+**What's worth taking, in order:**
+1. Done now: keep the deck's speed when leaving it (section 10).
+2. Next, if the in-game test needs it: riders synced relative to the deck (idea from Immersive Vehicles, written fresh).
+3. Rotation stage: Immersive Vehicles' approach to turning riders (idea), plus MovingWorld's rotation helpers (port, with notices).
+4. Assembly stage: MovingWorld's assembler and flood fill (port, with notices).
+5. Nothing from FVTM. Its push-out-only collision is the approach to avoid for walkable decks.
+
+## 10. Change made from the jar study
+
+Leaving the deck keeps its speed. When something that rode the deck last tick no longer does (it walked off the edge, was knocked off in a fight, or rose too high above it), the deck's movement for that tick is added to its motion once. Air drag then slows it as usual. Before this, it would stop dead in mid-air while the deck carried on, which looks like being yanked backwards.
+- Players get this on their own client, and mobs and items on the server. Server-side players are never touched.
+- Code: `DeckTicker.keepMomentumOnLeaving`. Written fresh from the idea in Immersive Vehicles.
+- Not compiled, not tested in-game.
