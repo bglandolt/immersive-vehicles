@@ -72,7 +72,7 @@ Minecraft water is flat and its collision can't tilt. The proposal:
 - **Keep angles gentle**, about 3 to 8 degrees, scaled by weather. At those angles, standing on a level floor while the deck you see tilts is hard to notice, and nobody slides.
 - **Waves come from a formula of world time and position**, so every client and the server agree with no extra packets, the same trick the stage 1 deck uses. Rain and thunder make them bigger.
 - **Buoyancy** samples the formula at points along the hull to get heave (up and down), pitch and roll.
-- Vanilla water stays flat, so the waves themselves aren't visible. Optional later: spray particles, or tying the wave size to a shader from your immersive-library mod (only if you say so; no dependency is added now).
+- **Decided (Dec 17, user):** the boat just sways in the water. We add no wave shader; players who want visible waves can install their own shader.
 
 ## Decisions for you
 
@@ -80,5 +80,5 @@ Minecraft water is flat and its collision can't tilt. The proposal:
 2. **Does Recurrent Complex need to be installed?** The plan says no: we read the file ourselves.
 3. **Random block swaps.** Should a .rcst's "transformers" (random block swaps) apply when it becomes a vehicle? The plan says no: the vehicle matches the saved blocks.
 4. **Size limit** for a vehicle, to protect TPS. Suggest starting at 32x32x32.
-5. **Wave look.** Is rocking with flat-looking water OK, or do you want visible waves, which means a shader?
+5. ~~Wave look~~: decided Dec 17. The boat sways on normal water, and visible waves are left to players' own shaders.
 6. Still open from before: mod name, project licence, and the immersive-library dependency.
