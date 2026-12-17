@@ -95,7 +95,9 @@ From the user (Dec 17): a blimp floats around in the sky, you can fly it, and cr
 - **Explosion:** at the point of contact, using vanilla's explosion (`World.newExplosion`), so it behaves exactly like TNT. Its strength grows with crash speed, from a small pop up to about TNT strength.
 - **Riders** take explosion damage like anyone near TNT.
 
-Choices for this stage (added to the list below): whether the explosion breaks terrain blocks, or only hurts and knocks things back (servers often want the second, and vanilla's `mobGriefing` rule could decide it); and what happens to the blimp afterwards: destroyed, dropped as items, or broken into loose falling blocks.
+- **After a hard crash (decided Dec 17, user):** the blimp is wrecked and can't be flown any more. Plan default: the wreck stays where it came down as a still structure, its captain's wheel no longer steers it, and people can still walk on it. Repairing a wreck isn't planned unless asked for.
+
+Still open for this stage (in the list below): whether the explosion breaks terrain blocks, or only hurts and knocks things back. Servers often want the second, and vanilla's `mobGriefing` rule could decide it.
 
 ## Decisions for you
 
@@ -104,5 +106,5 @@ Choices for this stage (added to the list below): whether the explosion breaks t
 3. **Random block swaps.** Should a .rcst's "transformers" (random block swaps) apply when it becomes a vehicle? The plan says no: the vehicle matches the saved blocks.
 4. **Size limit** for a vehicle, to protect TPS. Suggest starting at 32x32x32.
 5. ~~Wave look~~: decided Dec 17. The boat sways on normal water, and visible waves are left to players' own shaders.
-6. **Crash explosions:** do they break terrain blocks or only hurt and knock back, and what's left of the blimp afterwards?
+6. **Crash explosions:** do they break terrain blocks, or only hurt and knock back? (What's left afterwards is decided: a wreck that can't be flown.)
 7. Still open from before: mod name, project licence, and the immersive-library dependency.
