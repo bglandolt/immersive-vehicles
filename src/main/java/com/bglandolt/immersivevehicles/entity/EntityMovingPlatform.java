@@ -23,7 +23,9 @@ import net.minecraftforge.fml.common.registry.IEntityAdditionalSpawnData;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -59,6 +61,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public int ticksSinceWorldUpdate;
     /** Entity ids carried last tick (grounded or airborne over the deck). */
     public Set<Integer> attached = new HashSet<>();
+    /** Server only: players' own reports of where they stand on this deck: id -> {x, y, z, worldTime}. */
+    public final Map<Integer, double[]> playerLocals = new HashMap<>();
+    /** Server only: whether the last rider sync had anyone in it. */
+    public boolean hadRidersLastSync;
 
     public EntityMovingPlatform(World world) {
         super(world);

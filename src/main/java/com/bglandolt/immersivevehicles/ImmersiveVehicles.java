@@ -2,6 +2,7 @@ package com.bglandolt.immersivevehicles;
 
 import com.bglandolt.immersivevehicles.command.CommandDeck;
 import com.bglandolt.immersivevehicles.deck.DeckEvents;
+import com.bglandolt.immersivevehicles.net.IVNetwork;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.SidedProxy;
@@ -21,7 +22,7 @@ import org.apache.logging.log4j.Logger;
 public class ImmersiveVehicles {
     public static final String MODID = "immersivevehicles";
     public static final String NAME = "Immersive Vehicles (working name)";
-    public static final String VERSION = "0.1.0-stage1";
+    public static final String VERSION = "0.2.0-stage1b";
 
     public static final Logger LOG = LogManager.getLogger(MODID);
 
@@ -32,6 +33,7 @@ public class ImmersiveVehicles {
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         MinecraftForge.EVENT_BUS.register(new DeckEvents());
+        IVNetwork.init();
         proxy.preInit();
     }
 

@@ -78,6 +78,7 @@ public final class DeckTicker {
         }
         keepMomentumOnLeaving(world, deck, oldO, newO, now, localPlayer);
         deck.attached = now;
+        if (!world.isRemote) RiderSyncServer.send(world, deck, newO, now);
     }
 
     /**

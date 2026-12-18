@@ -1,12 +1,15 @@
-HANDOFF: moving-platform prototype (stage 1)
-=============================================
-For the Claude on the user's PC. Written Dec 16, 2026.
+HANDOFF: moving-structure engine (stages 1, 1b)
+================================================
+For the Claude on the user's PC. Written Dec 16, 2026, updated Dec 18, 2026.
+Stages are in PLAN.md. Each stage is its own git commit, so you can build and
+test one at a time (git log; git checkout <commit>).
 
 0. WHAT IS AND ISN'T COMPILED
 -----------------------------
 - COMPILED AND TESTED HERE: everything under src/main/java/.../core/
-  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver) and the two test
-  classes under src/test. Compiled with javac --release 8, 14 JUnit tests pass.
+  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders) and the
+  test classes under src/test. Compiled with javac --release 8, all JUnit
+  tests pass (count in section 4).
   This code has no Minecraft imports.
 - NOT COMPILED: everything else (entity, deck, client, command, the mod class).
   This environment can't reach Forge's maven, so it was written against my
@@ -19,7 +22,7 @@ For the Claude on the user's PC. Written Dec 16, 2026.
 Needs JDK 8 (ForgeGradle 2.3 will not run on 9+). Set JAVA_HOME to it.
 
   ./gradlew setupDecompWorkspace
-  ./gradlew test          (should print 14 tests passing)
+  ./gradlew test          (all tests should pass; count in section 4)
   ./gradlew build         (jar in build/libs/)
   ./gradlew runClient     (or import into the IDE and use its run configs)
 
@@ -39,6 +42,11 @@ any local Gradle: `gradle wrapper --gradle-version 4.9`.
 - ModEntities: EntityEntryBuilder.create().entity().id().name().tracker().
 - command/CommandDeck: EnumFacing#getFrontOffsetX/Z (stable_39 name; newer
   mappings call it getXOffset).
+- net/ (stage 1b): SimpleNetworkWrapper#registerMessage(handlerClass,
+  messageClass, id, Side), sendToAllAround(msg, TargetPoint), sendToServer.
+  MessageContext#getServerHandler().player (a field in 1.12.2, not a method).
+  EntityPlayerMP#getServerWorld().addScheduledTask(Runnable).
+- client/ClientProxy: Minecraft#addScheduledTask(Runnable).
 - client/RenderMovingPlatform: BlockModelRenderer#renderModel(IBlockAccess,
   IBakedModel, IBlockState, BlockPos, BufferBuilder, boolean). Modelled on
   vanilla RenderFallingBlock.
@@ -49,7 +57,11 @@ core/      pure maths, no Minecraft. Tested.
   CarrySolver   decides how far each entity moves with the deck each tick
   PingPongPath  the deck's back-and-forth route; position = f(tick)
   DeckGeometry  the deck's block boxes in local coordinates
-deck/      Forge glue: collision event, per-tick carrying, registry of decks
+  RemoteRiders  stage 1b: other riders' deck-local positions, with a short lerp
+deck/      Forge glue: collision event, per-tick carrying, registry of decks,
+           RiderSyncServer (stage 1b)
+net/       stage 1b packets: MessageRiderSync (server to client),
+           MessageOwnRider (client to server)
 entity/    EntityMovingPlatform (5x5 oak planks by default, saves to NBT)
 client/    renderer, client tick hook
 command/   /ivdeck
@@ -61,8 +73,20 @@ moves to its next position and carries what's on it. The client carries its
 own player, the server carries mobs and items and never moves players (1.12
 players are client-authoritative). See AUDIT.md section 6.
 
+Stage 1b, rider sync: without it, other players and mobs on a moving deck
+trail behind it on your screen by your ping. Now, every tick a deck has
+riders, the server sends nearby clients each rider's position RELATIVE TO THE
+DECK. Mobs: the server knows it. Players: each client reports its own
+(MessageOwnRider), the server clamps it to the deck and passes it on. Each
+client puts those riders on its own copy of the deck (ClientRiderSync), with a
+3-tick glide between packets. If packets stop for 10 ticks, vanilla movement
+takes over again. Cost: one small packet per deck per tick, only while it has
+riders and only to players within 128 blocks.
+
 4. HEADLESS TESTS (already passing here)
 ----------------------------------------
+Run here on Dec 18: 18 tests, all passing (stage 1b).
+
 DeckSimulationTest runs 5 simulated 0.6x1.8 bodies with vanilla-like gravity,
 jumping, friction and a Y-X-Z collision sweep on decks moving sideways, up,
 diagonally, fast (0.5 blocks/tick), steeply, and 29 million blocks from spawn,
@@ -92,9 +116,11 @@ Single player first, then a dedicated server with allow-flight=false:
      rubberbanding for either player.
      Also walk off the front edge while it moves, and knock each other off.
      Pass: you carry on with the deck's speed for a moment, not stop dead.
-     Watch whether the other player looks like they trail behind the deck.
-     If it's noticeable, the fix is in AUDIT.md section 9 (riders synced
-     relative to the deck).
+     STAGE 1B CHECK, needs two clients on a server (or LAN): while the deck
+     moves at 0.3, each player watches the other stand still and walk.
+     Pass: the other player stays on the deck, no trailing behind, no
+     jitter. Repeat with a zombie aboard. Then one player steps off: they
+     should go back to normal movement smoothly, with no snap.
   e. Guard mob: spawn a vindicator or zombie on the deck and let it fight a
      player aboard. Pass: it stays on and keeps fighting.
      Mob steering on the deck is a stopgap (it walks straight at its target
@@ -108,9 +134,9 @@ Report what fails with the mode, speed and what you saw.
 
 6. KNOWN LIMITATIONS (expected, not bugs)
 -----------------------------------------
-- Other players and mobs on a moving deck may look slightly behind the deck
-  on your screen (vanilla 3-tick entity smoothing). Cosmetic. Fix later by
-  syncing positions relative to the deck.
+- Stage 1b: another player standing still on a moving deck may still swing
+  their legs as if walking (vanilla animates legs from world movement).
+  Cosmetic. Items on the deck still use vanilla sync.
 - Nothing stops the deck crushing you against a ceiling, and moving up into
   you from below only works for things already standing on it.
 - The deck passes through terrain.
