@@ -5,15 +5,15 @@ import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.CarrySolver;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
+import com.bglandolt.immersivevehicles.structure.StructureLedger;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetHandlerPlayServer;
-import net.minecraft.util.math.AxisAlignedBB;
-import net.minecraft.world.World;
 import net.minecraftforge.event.entity.living.LivingEvent;
 import net.minecraftforge.event.world.GetCollisionBoxesEvent;
+import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
@@ -32,10 +32,10 @@ public class DeckEvents {
      * Forge fires this from World.getCollisionBoxes, which Entity.move uses.
      *
      * Skipped for server-side players on purpose: the client already collided its player with the
-     * deck (at the client's view of the deck) and the server only checks the result. Adding the boxes
-     * here would make the server's check disagree whenever the two views differ slightly, which
-     * vanilla answers by teleporting the player back (rubberbanding). Trade-off: the server trusts
-     * the client about deck collision, as vanilla already does for most player movement.
+     * deck (at the client's view of the deck, which runs about half a ping behind the server's).
+     * Adding the boxes to vanilla's own check would compare against the wrong frame and teleport
+     * honest players back (rubberbanding). Instead RiderSyncServer checks each player against the
+     * deck in the frame the client was actually in, and corrects them if they went through it.
      */
     @SubscribeEvent
     public void onCollisionBoxes(GetCollisionBoxesEvent event) {
@@ -59,7 +59,27 @@ public class DeckEvents {
     public void onWorldTick(TickEvent.WorldTickEvent event) {
         if (event.phase == TickEvent.Phase.END && !event.world.isRemote) {
             DeckTicker.tickWorld(event.world, null);
+            if (event.world.getTotalWorldTime() % 100 == 0) {
+                StructureLedger ledger = StructureLedger.get(event.world);
+                if (ledger != null) ledger.checkUnseen();
+            }
         }
+    }
+
+    // ------------------------------------------------------------------ ledger saves (review item 3)
+
+    /** Autosave or /save-all: the ledger notes which copy of each structure is being written. */
+    @SubscribeEvent
+    public void onWorldSave(WorldEvent.Save event) {
+        if (event.getWorld().isRemote) return;
+        StructureLedger ledger = StructureLedger.get(event.getWorld());
+        if (ledger != null) ledger.onWorldSave();
+    }
+
+    /** Server stop or a dimension unloading: everything is on disk, so pending checks can end. */
+    @SubscribeEvent
+    public void onWorldUnload(WorldEvent.Unload event) {
+        if (!event.getWorld().isRemote) StructureLedger.onWorldUnload(event.getWorld());
     }
 
     // ------------------------------------------------------------------ "flying is not enabled" kick
@@ -70,14 +90,15 @@ public class DeckEvents {
     /**
      * Vanilla kicks a player who stays 80 ticks with no block under them unless allow-flight is on.
      * A deck is not a block, so players standing on one would be kicked after 4 seconds. Reset the
-     * counter while the player is near a deck. Reflection on a private field: the names below are
-     * NOT verified here (see HANDOFF.txt, test 6).
+     * counter while the server has recently seen the player standing on (or within 2 blocks above)
+     * a deck, by its own check (review item 2); being merely near a deck no longer excuses flying.
+     * Reflection on a private field: the names below are NOT verified here (see HANDOFF.txt, test 6).
      */
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || !(event.player instanceof EntityPlayerMP)) return;
         EntityPlayerMP player = (EntityPlayerMP) event.player;
-        if (player.connection == null || !isNearDeck(player.world, player.getEntityBoundingBox())) return;
+        if (player.connection == null || !RiderSyncServer.recentlySupported(player.world, player)) return;
         Field f = floatingField();
         if (f == null) return;
         try {
@@ -100,23 +121,6 @@ public class DeckEvents {
             }
         }
         return floatingTickCount;
-    }
-
-    /**
-     * Generous on purpose: the server's view of a player lags the deck by the player's ping, so
-     * this only asks "is a deck close by", not "is the player exactly on it".
-     */
-    static boolean isNearDeck(World world, AxisAlignedBB entityBox) {
-        List<EntityMovingPlatform> decks = DeckRegistry.get(world);
-        if (decks.isEmpty()) return false;
-        Box e = McBox.of(entityBox);
-        for (EntityMovingPlatform deck : decks) {
-            if (deck.isDead || !deck.hasPath()) continue;
-            Box b = deck.getGeometry().worldBounds(deck.getOrigin());
-            Box near = new Box(b.minX - 3, b.minY - 2, b.minZ - 3, b.maxX + 3, b.maxY + 4, b.maxZ + 3);
-            if (near.intersects(e)) return true;
-        }
-        return false;
     }
 
     // ------------------------------------------------------------------ stopgap mob steering

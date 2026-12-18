@@ -5,12 +5,21 @@ import com.bglandolt.immersivevehicles.core.BlockGrid;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockBed;
+import net.minecraft.block.BlockDirectional;
+import net.minecraft.block.BlockDoor;
+import net.minecraft.block.BlockDoublePlant;
+import net.minecraft.block.BlockHorizontal;
 import net.minecraft.block.BlockLiquid;
+import net.minecraft.block.BlockPistonBase;
+import net.minecraft.block.BlockPistonExtension;
+import net.minecraft.block.BlockPistonMoving;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
@@ -116,15 +125,62 @@ public final class BlockStructure {
 
     // ------------------------------------------------------------------ world <-> structure
 
-    /** Why some blocks in an area were left out of a capture. */
+    /** Why some blocks in an area were left out of a capture, or why it was refused. */
     public static final class CaptureReport {
         public int liquids, unbreakable;
+        /**
+         * First block that can't be moved safely: half of a door, bed, tall plant or extended
+         * piston whose other half is outside the area (taking one half pops the other off as an
+         * item, a duplicate), or a piston in mid-move. Null if none. A capture with a problem
+         * returns null and changes nothing.
+         */
+        @Nullable public BlockPos problem;
+        public String problemWhat = "";
+    }
+
+    /**
+     * For a block that is one half of a two-block thing, the position of its other half; for a
+     * piston in mid-move, the block itself (never safe). Null for ordinary blocks.
+     */
+    @Nullable
+    static BlockPos otherHalf(World world, BlockPos p, IBlockState state, String[] what) {
+        Block block = state.getBlock();
+        try {
+            if (block instanceof BlockDoor) {
+                what[0] = "door";
+                return state.getValue(BlockDoor.HALF) == BlockDoor.EnumDoorHalf.LOWER ? p.up() : p.down();
+            }
+            if (block instanceof BlockBed) {
+                what[0] = "bed";
+                EnumFacing f = state.getValue(BlockHorizontal.FACING);
+                return state.getValue(BlockBed.PART) == BlockBed.EnumPartType.FOOT ? p.offset(f) : p.offset(f.getOpposite());
+            }
+            if (block instanceof BlockDoublePlant) {
+                what[0] = "tall plant";
+                return state.getValue(BlockDoublePlant.HALF) == BlockDoublePlant.EnumBlockHalf.LOWER ? p.up() : p.down();
+            }
+            if (block instanceof BlockPistonMoving) {
+                what[0] = "moving piston";
+                return p;
+            }
+            if (block instanceof BlockPistonBase && state.getValue(BlockPistonBase.EXTENDED)) {
+                what[0] = "extended piston";
+                return p.offset(state.getValue(BlockDirectional.FACING));
+            }
+            if (block instanceof BlockPistonExtension) {
+                what[0] = "piston head";
+                return p.offset(state.getValue(BlockDirectional.FACING).getOpposite());
+            }
+        } catch (IllegalArgumentException ignored) {
+            // a modded subclass without the vanilla property: treat as an ordinary block
+        }
+        return null;
     }
 
     /**
      * Copies the blocks between two corners (inclusive) into a new structure, trimmed to what was
      * found. Leaves out air, liquids and unbreakable blocks (bedrock, barriers). Returns null if
-     * nothing was found. {@code originOut} receives the world position of the trimmed (0,0,0).
+     * nothing was found, or if {@link CaptureReport#problem} is set. {@code originOut} receives the world position of the trimmed (0,0,0).
      * Does not change the world.
      */
     @Nullable
@@ -146,6 +202,14 @@ public final class BlockStructure {
             if (state.getBlockHardness(world, p) < 0) {
                 report.unbreakable++;
                 continue;
+            }
+            String[] what = {""};
+            BlockPos other = otherHalf(world, p, state, what);
+            if (other != null && (other.equals(p) || other.getX() < min.getX() || other.getY() < min.getY() || other.getZ() < min.getZ()
+                    || other.getX() > max.getX() || other.getY() > max.getY() || other.getZ() > max.getZ())) {
+                report.problem = p.toImmutable();
+                report.problemWhat = what[0];
+                return null;
             }
             Integer n = numbers.get(state);
             if (n == null) {
@@ -204,16 +268,36 @@ public final class BlockStructure {
         return null;
     }
 
-    /** Puts the blocks (and their tile entity data) into the world at {@code origin}. Check first. */
-    public void placeInWorld(World world, BlockPos origin) {
-        List<BlockPos> placed = new ArrayList<>();
+    /** What {@link #placeInWorld} did. */
+    public static final class PlaceResult {
+        /** Positions that now hold this structure's block. */
+        public final List<BlockPos> placed = new ArrayList<>();
+        /** Blocks the world refused, and chest-like blocks whose saved contents found no tile entity. */
+        public int failedBlocks, failedTiles;
+
+        public boolean ok() { return failedBlocks == 0 && failedTiles == 0; }
+    }
+
+    /**
+     * Puts the blocks (and their tile entity data) into the world at {@code origin}. Check
+     * {@link #findObstruction} first. If the result isn't {@link PlaceResult#ok()} the caller should
+     * take the blocks out again with {@link #undoPlace} and keep the structure moving, so nothing
+     * (chest contents above all) is lost.
+     */
+    public PlaceResult placeInWorld(World world, BlockPos origin) {
+        PlaceResult r = new PlaceResult();
         for (int y = 0; y < grid.sizeY; y++) { // bottom up, so supports exist before what hangs on them
             for (int z = 0; z < grid.sizeZ; z++) {
                 for (int x = 0; x < grid.sizeX; x++) {
                     if (grid.get(x, y, z) == 0) continue;
                     BlockPos p = origin.add(x, y, z);
-                    world.setBlockState(p, getState(x, y, z), QUIET);
-                    placed.add(p);
+                    IBlockState want = getState(x, y, z);
+                    world.setBlockState(p, want, QUIET);
+                    if (world.getBlockState(p).getBlock() != want.getBlock()) { // block only: some blocks adjust their own state when added
+                        r.failedBlocks++;
+                        continue;
+                    }
+                    r.placed.add(p);
                     NBTTagCompound tag = tiles.get(grid.index(x, y, z));
                     if (tag != null) {
                         TileEntity te = world.getTileEntity(p);
@@ -224,13 +308,70 @@ public final class BlockStructure {
                             copy.setInteger("z", p.getZ());
                             te.readFromNBT(copy);
                             te.markDirty();
+                        } else {
+                            r.failedTiles++;
                         }
                     }
                 }
             }
         }
         // Now that everything is in place, let neighbours react once (redstone, fences, grass...).
-        for (BlockPos p : placed) world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);
+        if (r.ok()) {
+            for (BlockPos p : r.placed) world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);
+        }
+        return r;
+    }
+
+    /** Takes back out what a failed {@link #placeInWorld} put in, quietly, chest contents included. */
+    public void undoPlace(World world, PlaceResult r) {
+        for (int i = r.placed.size() - 1; i >= 0; i--) {
+            BlockPos p = r.placed.get(i);
+            if (world.getTileEntity(p) != null) world.removeTileEntity(p);
+            world.setBlockState(p, Blocks.AIR.getDefaultState(), QUIET);
+        }
+    }
+
+    /**
+     * Share (0 to 1) of this structure's blocks that are in the world at {@code origin} as the same
+     * block. Used only after a crash, to see whether an assemble or a place reached disk. Loads the
+     * chunks it reads.
+     */
+    public double shareInWorld(World world, BlockPos origin) {
+        int total = 0, same = 0;
+        for (int y = 0; y < grid.sizeY; y++) {
+            for (int z = 0; z < grid.sizeZ; z++) {
+                for (int x = 0; x < grid.sizeX; x++) {
+                    if (grid.get(x, y, z) == 0) continue;
+                    total++;
+                    BlockPos p = origin.add(x, y, z);
+                    if (world.isOutsideBuildHeight(p)) continue;
+                    if (world.getBlockState(p).getBlock() == getState(x, y, z).getBlock()) same++;
+                }
+            }
+        }
+        return total == 0 ? 0 : (double) same / total;
+    }
+
+    /**
+     * Takes this structure out of the world at {@code origin}, but only where the world holds the
+     * same block, so nothing else built there since is touched. Used to undo a place that reached
+     * disk alongside the original blocks after a crash.
+     */
+    public int removeMatching(World world, BlockPos origin) {
+        int removed = 0;
+        for (int y = grid.sizeY - 1; y >= 0; y--) {
+            for (int z = 0; z < grid.sizeZ; z++) {
+                for (int x = 0; x < grid.sizeX; x++) {
+                    if (grid.get(x, y, z) == 0) continue;
+                    BlockPos p = origin.add(x, y, z);
+                    if (world.isOutsideBuildHeight(p) || world.getBlockState(p).getBlock() != getState(x, y, z).getBlock()) continue;
+                    if (world.getTileEntity(p) != null) world.removeTileEntity(p);
+                    world.setBlockState(p, Blocks.AIR.getDefaultState(), QUIET);
+                    removed++;
+                }
+            }
+        }
+        return removed;
     }
 
     // ------------------------------------------------------------------ save / sync

@@ -34,6 +34,9 @@ import java.util.Set;
  * the client and cause rubberbanding. Other players and mobs arrive on the client from the server
  * as usual.</li>
  * </ul>
+ * Server only, before the move: players near the deck are checked against it (RiderSyncServer),
+ * and a deck whose next position is in an unloaded chunk waits.
+ *
  * Cost: nothing for worlds without decks; otherwise one entity query per deck per tick.
  */
 public final class DeckTicker {
@@ -48,6 +51,17 @@ public final class DeckTicker {
                 continue;
             }
             deck.updatedThisTick = false;
+            if (!world.isRemote) {
+                // Vanilla's movement packets for this tick are in, and the deck hasn't moved yet:
+                // the moment to check players against it (review item 2).
+                RiderSyncServer.checkPlayers(world, deck);
+                if (!deck.canAdvance()) {
+                    // The next chunk isn't loaded: wait at the edge rather than move into it and be
+                    // lost (review item 3). Nothing moves, so nothing is carried.
+                    if (world.getTotalWorldTime() % 20 == 0) deck.syncNow();
+                    continue;
+                }
+            }
             Vec3 oldO = deck.advance();
             Vec3 newO = deck.getOrigin();
             carryAll(world, deck, oldO, newO, localPlayer);

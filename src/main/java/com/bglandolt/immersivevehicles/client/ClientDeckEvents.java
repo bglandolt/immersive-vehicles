@@ -2,6 +2,7 @@ package com.bglandolt.immersivevehicles.client;
 
 import com.bglandolt.immersivevehicles.deck.DeckTicker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 
@@ -24,5 +25,17 @@ public class ClientDeckEvents {
             ClientRiderSync.clear();
             RenderMovingPlatform.sweep(true);
         }
+    }
+
+    /**
+     * The local player's own report (review item 2). PlayerTickEvent END fires at the end of
+     * EntityPlayer.onUpdate; EntityPlayerSP sends its movement packet right after, in
+     * onUpdateWalkingPlayer, so the server gets the report and the matching position in order.
+     */
+    @SubscribeEvent
+    public void onPlayerTick(TickEvent.PlayerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || event.side.isServer()) return;
+        if (!(event.player instanceof EntityPlayerSP)) return; // other players' copies don't report
+        ClientRiderSync.reportSelf(event.player.world, event.player);
     }
 }

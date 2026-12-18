@@ -1,8 +1,10 @@
 package com.bglandolt.immersivevehicles.client;
 
+import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.RemoteRiders;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
+import com.bglandolt.immersivevehicles.deck.McBox;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.net.IVNetwork;
 import com.bglandolt.immersivevehicles.net.MessageOwnRider;
@@ -18,7 +20,7 @@ import java.util.Map;
 /**
  * Client half of rider sync (stage 1b). Places other players and mobs on this client's copy of
  * each deck from the deck-local positions the server sends, and reports the local player's own
- * deck-local position to the server.
+ * deck-local position and deck tick to the server so the server can check it (reportSelf).
  *
  * Runs at ClientTickEvent END, after the decks advanced, so riders land on the deck's new position.
  * Vanilla's own interpolation still runs during the tick; we overwrite its result at the end, and
@@ -26,6 +28,8 @@ import java.util.Map;
  */
 public final class ClientRiderSync {
     private static final Map<Integer, RemoteRiders> DECKS = new HashMap<>();
+    /** Report while within this distance of a deck's bounds (the server checks within 2.5). */
+    private static final double REPORT_MARGIN = 2.0;
 
     private ClientRiderSync() {}
 
@@ -42,7 +46,6 @@ public final class ClientRiderSync {
 
     static void tick(World world, EntityPlayer self) {
         if (!DECKS.isEmpty()) placeRemoteRiders(world, self);
-        reportSelf(world, self);
     }
 
     private static void placeRemoteRiders(World world, EntityPlayer self) {
@@ -66,16 +69,27 @@ public final class ClientRiderSync {
         }
     }
 
-    private static void reportSelf(World world, EntityPlayer self) {
-        if (self == null) return;
+    /**
+     * Tells the server which deck tick this client saw and where its player stood relative to it.
+     * Called at PlayerTickEvent END for the local player: the player has just moved against the
+     * deck's current (not yet advanced) position, and vanilla sends its movement packet for this
+     * same position right after this event, so the server can pair the two. Sent while the
+     * player is on or within reach of a deck, so walking up to a hull is checked too.
+     */
+    static void reportSelf(World world, EntityPlayer self) {
+        if (self == null || self.isSpectator() || self.isRiding()) return;
         int id = self.getEntityId();
+        Box body = McBox.of(self.getEntityBoundingBox());
+        EntityMovingPlatform best = null;
         for (EntityMovingPlatform deck : DeckRegistry.get(world)) {
-            if (!deck.attached.contains(id)) continue;
-            Vec3 o = deck.getOrigin();
-            IVNetwork.CHANNEL.sendToServer(new MessageOwnRider(deck.getEntityId(),
-                    (float) (self.posX - o.x), (float) (self.posY - o.y), (float) (self.posZ - o.z)));
-            return; // one deck at a time
+            if (deck.isDead || !deck.hasPath()) continue;
+            if (deck.attached.contains(id)) { best = deck; break; }
+            if (best == null && deck.getGeometry().worldBounds(deck.getOrigin()).grow(REPORT_MARGIN).intersects(body)) best = deck;
         }
+        if (best == null) return;
+        Vec3 o = best.getOrigin();
+        IVNetwork.CHANNEL.sendToServer(new MessageOwnRider(best.getEntityId(), (int) (best.getPathTick() & 0x7FFFFFFF),
+                (float) (self.posX - o.x), (float) (self.posY - o.y), (float) (self.posZ - o.z)));
     }
 
     /** Forget everything when leaving a world. */

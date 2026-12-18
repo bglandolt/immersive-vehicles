@@ -63,7 +63,9 @@ final class CommandLoad {
         BlockPos origin = inFrontOf(player, s);
         PingPongPath path = CommandDeck.readPath(player, args, 2,
                 new Vec3(origin.getX(), origin.getY(), origin.getZ()));
-        player.world.spawnEntity(new EntityMovingPlatform(player.world, path, s, geometry));
+        if (!CommandDeck.recordAndSpawn(player.world, new EntityMovingPlatform(player.world, path, s, geometry), null)) {
+            throw new CommandException("The world refused the moving structure.");
+        }
 
         StringBuilder msg = new StringBuilder(String.format("Loaded %s: %d blocks (%dx%dx%d), %s.", file.getName(),
                 s.blockCount(), s.sizeX(), s.sizeY(), s.sizeZ(), CommandDeck.describe(path)));
