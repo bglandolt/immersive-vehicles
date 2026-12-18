@@ -1,7 +1,7 @@
 package com.bglandolt.immersivevehicles.core;
 
 import java.util.ArrayDeque;
-import java.util.Iterator;
+import java.util.ArrayList;
 
 /**
  * The server's check of one player on one moving structure (review item 2), with no Minecraft
@@ -46,11 +46,17 @@ public final class RiderCheck {
         double speed();
     }
 
+    /** Two waypoints further apart than this (structure ticks) aren't swept between. */
+    public static final int MAX_SWEEP_GAP = 3;
+
     /** One player's state on one structure. */
     public static final class State {
-        final ArrayDeque<double[]> reports = new ArrayDeque<>(); // {pathTick, time, x, y, z}
+        /** {pathTick, time, x, y, z, seen, worldX, worldY, worldZ}: a report and, once known, where vanilla had the player for it. */
+        final ArrayDeque<double[]> reports = new ArrayDeque<>();
         /** Feet, structure-local, that passed the check; what other clients are sent. */
         public Vec3 lastChecked;
+        /** The structure tick {@link #lastChecked} belongs to. */
+        public long lastCheckedTick = Long.MIN_VALUE / 2;
         public long lastCheckedTime = Long.MIN_VALUE / 2;
         public long lastReportTime = Long.MIN_VALUE / 2;
         public long lastSupportedTime = Long.MIN_VALUE / 2;
@@ -86,13 +92,26 @@ public final class RiderCheck {
     /**
      * A client's report: its copy of the structure was at {@code clientTick31} (31 bits, as sent)
      * and its player's feet at this local position. Returns false if the tick is stale or forged.
+     *
+     * {@code feetNow} is where the server has the player as the report is handled. Reports and
+     * vanilla movement packets are handled in the order they were sent (report, move, report, move),
+     * so that is vanilla's position for the previous report: it becomes a checked waypoint, and a
+     * burst of packets after a lag spike is checked step by step, not as one straight line that
+     * could cut a corner.
      */
-    public static boolean report(Deck d, State s, long now, int clientTick31, double x, double y, double z) {
+    public static boolean report(Deck d, State s, long now, int clientTick31, double x, double y, double z, Vec3 feetNow) {
         long tick = PlayerDeckCheck.resolveClientTick(d.pathTick(), clientTick31, MAX_LAG_TICKS);
         if (tick < 0) return false;
+        double[] prev = s.reports.peekLast();
+        if (prev != null && prev[5] == 0) {
+            prev[5] = 1;
+            prev[6] = feetNow.x;
+            prev[7] = feetNow.y;
+            prev[8] = feetNow.z;
+        }
         s.lastReportTime = now;
-        if (s.reports.size() >= 4) s.reports.removeFirst();
-        s.reports.addLast(new double[] { tick, now, x, y, z });
+        if (s.reports.size() >= 12) s.reports.removeFirst();
+        s.reports.addLast(new double[] { tick, now, x, y, z, 0, 0, 0, 0 });
         return true;
     }
 
@@ -104,26 +123,43 @@ public final class RiderCheck {
     public static Result check(Deck d, State s, long now, Vec3 feetWorld, double w, double h, int lagTicks) {
         while (!s.reports.isEmpty() && now - s.reports.peekFirst()[1] > REPORT_MAX_AGE) s.reports.removeFirst();
         if (now < s.cooldownUntil) return Result.WAIT;
-        if (now - s.lastCheckedTime > 2) s.lastChecked = null; // gap: a straight-line sweep would be wrong
 
         DeckGeometry g = d.geometry();
-        // Pair the newest report whose claimed position is the one vanilla accepted.
-        long tick = -1;
-        for (Iterator<double[]> it = s.reports.descendingIterator(); it.hasNext(); ) {
-            double[] r = it.next();
-            Vec3 claimed = d.originAt((long) r[0]).add(new Vec3(r[2], r[3], r[4]));
-            if (claimed.sub(feetWorld).length() < PAIR_DISTANCE) {
-                tick = (long) r[0];
-                s.lastPairedTime = now;
-                break;
+        // Waypoints: reports whose claimed position is where vanilla had the player (for the newest
+        // report, the position the server holds now). The newest such report says which structure
+        // tick the server's position belongs to.
+        ArrayList<double[]> path = new ArrayList<>(); // {tick, x, y, z}
+        int paired = -1, i = 0;
+        for (double[] r : s.reports) {
+            Vec3 seen = r[5] != 0 ? new Vec3(r[6], r[7], r[8]) : feetWorld;
+            Vec3 o = d.originAt((long) r[0]);
+            if (o.add(new Vec3(r[2], r[3], r[4])).sub(seen).length() < PAIR_DISTANCE) {
+                Vec3 l = seen.sub(o);
+                path.add(new double[] { r[0], l.x, l.y, l.z });
+                if (r[5] == 0) paired = i;
             }
+            i++;
         }
 
-        PlayerDeckCheck.Verdict v;
-        Vec3 local;
-        if (tick >= 0) {
-            local = feetWorld.sub(d.originAt(tick));
-            v = PlayerDeckCheck.check(g, s.lastChecked, local, w, h);
+        PlayerDeckCheck.Verdict v = PlayerDeckCheck.Verdict.OK;
+        Vec3 local = null;
+        long tick = -1;
+        if (paired >= 0) {
+            s.lastPairedTime = now;
+            for (int k = 0; k <= paired; k++) s.reports.removeFirst(); // used
+            Vec3 prev = s.lastChecked;
+            long prevTick = s.lastCheckedTick;
+            if (now - s.lastCheckedTime > REPORT_MAX_AGE) prev = null;
+            for (double[] wp : path) {
+                Vec3 l = new Vec3(wp[1], wp[2], wp[3]);
+                if (prev != null && wp[0] - prevTick > MAX_SWEEP_GAP) prev = null; // gap: a straight sweep would be wrong
+                v = PlayerDeckCheck.check(g, prev, l, w, h);
+                if (!v.ok()) break;
+                prev = l;
+                prevTick = (long) wp[0];
+                local = l;
+                tick = (long) wp[0];
+            }
         } else if (now - s.lastReportTime <= REPORT_MAX_AGE && now - s.lastPairedTime <= REPORT_MAX_AGE) {
             return Result.WAIT; // reports are coming in, just not paired yet this tick
         } else {
@@ -139,6 +175,7 @@ public final class RiderCheck {
 
         if (v.ok()) {
             s.lastChecked = local;
+            s.lastCheckedTick = tick;
             s.lastCheckedTime = now;
             if (CarrySolver.isOnOrAbove(g, Vec3.ZERO, PlayerDeckCheck.body(local, w, h), 2.0)) s.lastSupportedTime = now;
             return Result.OK;
@@ -156,6 +193,7 @@ public final class RiderCheck {
         // The client gets this about half a ping from now, when its copy of the structure is about
         // where the server's is now (it runs half a ping behind), so the current frame is right.
         s.lastChecked = target;
+        s.lastCheckedTick = d.pathTick();
         s.lastCheckedTime = now;
         s.reports.clear();
         s.cooldownUntil = now + CORRECTION_COOLDOWN + Math.max(0, lagTicks);
@@ -176,6 +214,24 @@ public final class RiderCheck {
             if (CarrySolver.isOnOrAbove(d.geometry(), Vec3.ZERO, PlayerDeckCheck.body(local, w, h), 2.0)) return true;
         }
         return false;
+    }
+
+    /**
+     * Should this player be checked against this structure? True if their body is within
+     * {@link #CHECK_MARGIN} of where the structure is now, or of where it was a round trip ago (what
+     * their reports describe arrives that late), or anywhere between.
+     */
+    public static boolean isNear(Deck d, Vec3 feetWorld, double w, double h, int lagTicks) {
+        int lag = Math.max(0, Math.min(MAX_LAG_TICKS, lagTicks));
+        long now = d.pathTick();
+        Box b = PlayerDeckCheck.body(feetWorld, w, h);
+        DeckGeometry g = d.geometry();
+        long back = 2L * lag + 4;
+        long step = Math.max(1, back / 8);
+        for (long t = now; t >= now - back; t -= step) {
+            if (g.worldBounds(d.originAt(Math.max(0, t))).grow(CHECK_MARGIN).intersects(b)) return true;
+        }
+        return g.worldBounds(d.originAt(Math.max(0, now - back))).grow(CHECK_MARGIN).intersects(b);
     }
 
     /** Excused from vanilla's flying kick: supported recently, or just corrected onto the structure. */

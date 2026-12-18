@@ -61,7 +61,7 @@ public final class RiderSyncServer {
         if (!deck.hasPath() || !deck.isVerified()) return;
         long now = player.world.getTotalWorldTime();
         RiderCheck.State s = deck.riders.computeIfAbsent(player.getEntityId(), k -> new RiderCheck.State(now));
-        RiderCheck.report(view(deck), s, now, pathTick31, x, y, z);
+        RiderCheck.report(view(deck), s, now, pathTick31, x, y, z, new Vec3(player.posX, player.posY, player.posZ));
     }
 
     /**
@@ -71,12 +71,13 @@ public final class RiderSyncServer {
     static void checkPlayers(World world, EntityMovingPlatform deck) {
         long now = world.getTotalWorldTime();
         RiderCheck.Deck view = view(deck);
-        Box near = deck.getGeometry().worldBounds(deck.getOrigin())
-                .grow(RiderCheck.CHECK_MARGIN + deck.getSpeed() * RiderCheck.MAX_LAG_TICKS * 0.25);
+        Box far = deck.getGeometry().worldBounds(deck.getOrigin())
+                .grow(RiderCheck.CHECK_MARGIN + deck.getSpeed() * RiderCheck.MAX_LAG_TICKS * 2 + 1);
         for (EntityPlayer p : world.playerEntities) {
             if (!(p instanceof EntityPlayerMP) || p.isDead || p.isSpectator() || p.isRiding() || p.noClip) continue;
-            if (!near.intersects(McBox.of(p.getEntityBoundingBox()))) continue;
+            if (!far.intersects(McBox.of(p.getEntityBoundingBox()))) continue; // cheap first cut
             EntityPlayerMP mp = (EntityPlayerMP) p;
+            if (!RiderCheck.isNear(view, new Vec3(p.posX, p.posY, p.posZ), p.width, p.height, lagTicks(mp))) continue;
             RiderCheck.State s = deck.riders.computeIfAbsent(p.getEntityId(), k -> new RiderCheck.State(now));
             RiderCheck.Result r = RiderCheck.check(view, s, now, new Vec3(p.posX, p.posY, p.posZ), p.width, p.height, lagTicks(mp));
             if (r.action == RiderCheck.Action.CORRECT) correct(deck, mp, s, r);

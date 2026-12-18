@@ -134,6 +134,9 @@ public final class DeckTicker {
         CarrySolver.Result r = CarrySolver.solve(deck.getGeometry(), oldO, newO,
                 McBox.of(e.getEntityBoundingBox()), deck.attached.contains(id));
         if (r.moves()) apply(e, r);
+        // Rounding can leave it a hair inside a wall it was pressed against: take it back out.
+        Vec3 u = CarrySolver.unstick(deck.getGeometry(), newO, McBox.of(e.getEntityBoundingBox()), CarrySolver.UNSTICK_MAX);
+        if (u.x != 0 || u.y != 0 || u.z != 0) e.setPosition(e.posX + u.x, e.posY + u.y, e.posZ + u.z);
         if (r.attached()) {
             now.add(id);
             creditDeckDrop(e, oldO, newO);
@@ -174,7 +177,7 @@ public final class DeckTicker {
     private static void apply(Entity e, CarrySolver.Result r) {
         AxisAlignedBB target = e.getEntityBoundingBox().offset(r.dx, r.dy, r.dz);
         if (!e.world.collidesWithAnyBlock(target)) {
-            // Exact move: keeps the entity's position relative to the deck bit-for-bit.
+            // Moves with the deck; rounding is undone by unstick afterwards.
             e.setPosition(e.posX + r.dx, e.posY + r.dy, e.posZ + r.dz);
         } else {
             // World terrain in the way: let vanilla collision stop the entity against it.

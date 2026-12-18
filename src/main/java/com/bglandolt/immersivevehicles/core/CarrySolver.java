@@ -144,4 +144,38 @@ public final class CarrySolver {
         }
         return lift;
     }
+
+    /** Overlaps shallower than this are rounding, not a real overlap: {@link #unstick} undoes them. */
+    public static final double UNSTICK_MAX = 1.0E-3;
+    /** Gap left after unsticking, so the next rounding error can't put the entity back in. */
+    public static final double UNSTICK_GAP = 1.0E-7;
+
+    /**
+     * The offset that takes the entity out of any structure box it overlaps by less than
+     * {@code maxDepth}. Carrying an entity and moving the structure each round slightly
+     * differently, so an entity pressed against a moving wall can end a tick a hair inside it, and
+     * vanilla collision ignores a box the entity already overlaps: the next step would go through
+     * the wall. Deeper overlaps are left alone (they're real and the rider check handles them).
+     */
+    public static Vec3 unstick(DeckGeometry deck, Vec3 origin, Box entity, double maxDepth) {
+        java.util.List<Box> hits = new java.util.ArrayList<>();
+        deck.collectWorldBoxes(origin, entity, hits);
+        double ox = 0, oy = 0, oz = 0;
+        Box cur = entity;
+        for (Box b : hits) {
+            if (!b.intersects(cur)) continue;
+            double[] pen = { cur.maxX - b.minX, b.maxX - cur.minX, cur.maxY - b.minY, b.maxY - cur.minY, cur.maxZ - b.minZ, b.maxZ - cur.minZ };
+            int best = -1;
+            double p = maxDepth;
+            for (int i = 0; i < 6; i++) if (pen[i] >= 0 && pen[i] < p) { p = pen[i]; best = i; }
+            if (best < 0) continue;
+            double push = p + UNSTICK_GAP;
+            double dx = best == 0 ? -push : best == 1 ? push : 0;
+            double dy = best == 2 ? -push : best == 3 ? push : 0;
+            double dz = best == 4 ? -push : best == 5 ? push : 0;
+            cur = cur.offset(dx, dy, dz);
+            ox += dx; oy += dy; oz += dz;
+        }
+        return new Vec3(ox, oy, oz);
+    }
 }

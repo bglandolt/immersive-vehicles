@@ -117,8 +117,8 @@ public final class PlayerDeckCheck {
 
     /**
      * True if moving the feet from {@code a} to {@code b} must have gone through the inside of a
-     * solid box. Tried two ways, and the move is fine if either is clear: the straight line, and
-     * vanilla's order (vertical first, then X, then Z). A box the player could step onto
+     * solid box. Tried three ways, and the move is fine if any is clear: the straight line,
+     * vanilla's order (vertical first, then X, then Z), and vanilla's step-up (up a step, X, Z, down). A box the player could step onto
      * (top no higher than {@link #STEP} above the start, and the move ends on or above its top)
      * never counts.
      */
@@ -140,9 +140,17 @@ public final class PlayerDeckCheck {
         // Vanilla order: Y, then X, then Z.
         Vec3 p1 = new Vec3(a.x, b.y, a.z);
         Vec3 p2 = new Vec3(b.x, b.y, a.z);
-        return segmentHitsAny(relevant, a, p1, width, height)
-                || segmentHitsAny(relevant, p1, p2, width, height)
-                || segmentHitsAny(relevant, p2, b, width, height);
+        if (!segmentHitsAny(relevant, a, p1, width, height)
+                && !segmentHitsAny(relevant, p1, p2, width, height)
+                && !segmentHitsAny(relevant, p2, b, width, height)) return false;
+        // Vanilla's step-up: up by the step height, X, Z, then down. A player can cut over the
+        // corner of a stair or slab this way in one tick and land back on the floor.
+        double top = Math.max(a.y, b.y) + STEP;
+        Vec3 s1 = new Vec3(a.x, top, a.z), s2 = new Vec3(b.x, top, a.z), s3 = new Vec3(b.x, top, b.z);
+        return segmentHitsAny(relevant, a, s1, width, height)
+                || segmentHitsAny(relevant, s1, s2, width, height)
+                || segmentHitsAny(relevant, s2, s3, width, height)
+                || segmentHitsAny(relevant, s3, b, width, height);
     }
 
     private static double overlapDepth(Box a, Box b) {
