@@ -1,164 +1,305 @@
 package com.bglandolt.immersivevehicles.core;
 
-import java.util.function.DoubleSupplier;
-
 /**
- * The rules that keep a moving structure's blocks from being lost or duplicated (review item 3),
- * with no Minecraft classes so every case can be tested headless (LedgerRulesTest).
+ * The rules that keep a moving structure's blocks, tile entity data and chest contents from being
+ * lost or duplicated (review item 3), with no Minecraft classes so every case can be tested
+ * headless (CrashRecoveryTest).
  *
  * <h3>The problem</h3>
  * Assembling a structure takes blocks out of some chunks and puts an entity (holding those blocks
  * and their chest contents) into another chunk. Placing it does the reverse. Minecraft saves each
- * chunk on its own schedule, so after a crash any mix of those chunks may be on disk: the blocks
- * AND the entity (a duplicate), or neither (a loss). A chunk saved at two moments can also leave two
- * copies of the entity on disk.
+ * chunk on its own, and a structure can span several, so after a crash any mix of them may be on
+ * disk: blocks and entity (a duplicate), neither (a loss), or half of each. Undo logic alone
+ * can't fix that, because nothing on disk says which copy is the right one.
  *
- * <h3>The fix: a ledger</h3>
- * Each world keeps a small ledger file, written to disk (atomically) BEFORE every assemble, load,
- * spawn, place or clear takes effect, so the ledger always knows what was meant to happen. Each
- * structure has one entry, keyed by the entity's UUID, holding:
+ * <h3>The fix: one source of truth</h3>
+ * Each dimension has a ledger file, written to disk BEFORE every change to the world. For each
+ * structure it says who owns the blocks: the moving entity ({@link State#MOVING}), the blocks put
+ * back at one place ({@link State#PLACED}), or nobody ({@link State#REMOVED}). After a crash the
+ * world is repaired to match the ledger, never the other way round:
  * <ul>
- * <li>its state: {@link State#MOVING} (an entity), {@link State#PLACED} (put back as blocks) or
- * {@link State#REMOVED} (cleared on purpose);</li>
- * <li>a generation number, raised whenever the ledger rebuilds the entity from its backup, so an
- * older copy that turns up later is recognised;</li>
- * <li>a backup of the blocks and chest contents (taken once: they can't change while moving);</li>
- * <li>a path-tick floor: the entity's path tick only goes up, so a copy whose tick is below what
- * the ledger knows was surely saved earlier is a stale copy;</li>
- * <li>how many autosaves are still "pending" since the last change. Within that window, the chunks
- * involved may not be on disk yet, so the world itself is looked at to see which half survived.
- * After two autosaves (or a clean shutdown) everything is surely on disk and the window closes.</li>
+ * <li>Entity copies: only one may run. A copy is removed if the ledger says the entity isn't the
+ * owner, if its generation is old (the ledger rebuilt the structure since), if its age is below
+ * what the ledger knows was saved, or if a newer copy already ran this session.</li>
+ * <li>A missing owner entity is rebuilt from the backup taken when the structure was made.</li>
+ * <li>Leftover blocks: until the changes are surely on disk (two autosaves), the ledger remembers
+ * that blocks at the assemble source (and at a cancelled place) must not exist; after a restart
+ * it removes any that came back. It only removes blocks that match the structure's own.</li>
+ * <li>A place that may not have reached disk is checked after a restart: missing blocks are put
+ * back from the backup; if something now blocks them, the place is cancelled instead and the
+ * structure is rebuilt as an entity.</li>
  * </ul>
- * When a structure entity loads, {@link #onEntityLoaded} says whether to keep it. When an entry's
- * entity hasn't turned up although its chunk has been loaded a while, {@link #onUnseen} says
- * whether to rebuild it from the backup. The "are the blocks still there" questions are only asked
- * (and the chunks only read) inside the pending window.
+ * Every repair is idempotent and the ledger is written before each one, so a crash during
+ * recovery (and another during the next recovery) is just another restart.
+ *
+ * Chunks are never loaded for this: each repair waits until the chunks it needs are loaded.
  */
 public final class LedgerRules {
     public enum State { MOVING, PLACED, REMOVED }
 
-    /** Autosaves to wait after a change before trusting that every chunk involved is on disk. */
+    /** Autosaves after a change before every chunk it touched is surely on disk. */
     public static final int PENDING_SAVES = 2;
-    /** A structure counts as "there" in the world if at least this share of its blocks match. */
-    public static final double THERE_FRACTION = 0.5;
-    /** Unseen checks (100 ticks apart) the entry's chunk must stay loaded before a rebuild. */
+    /** Unseen checks (100 ticks apart) the entity's chunk must stay loaded before a rebuild. */
     public static final int LOADED_CHECKS_BEFORE_REBUILD = 2;
 
-    /** The ledger's knowledge about one structure. The Minecraft side adds the backup and positions. */
+    /** The ledger's knowledge about one structure. The Minecraft side keeps positions in {@link #host}. */
     public static final class Entry {
         public State state = State.MOVING;
+        /** Raised whenever the ledger rebuilds the entity, so older copies are recognised. */
         public int gen;
-        /** Autosaves left before the last place or clear is surely on disk. */
-        public int pendingSaves = PENDING_SAVES;
-        /** Assembled from world blocks (true) or spawned / loaded from a file (false). */
-        public boolean hasSource;
-        /** Autosaves left before the removal of the assembled blocks is surely on disk. */
-        public int sourcePendingSaves;
-        /** Path tick at the most recent autosave while the entity was loaded. */
+        /** Entity age at the most recent autosave while it was loaded. */
         public long tickAtLastSave;
-        /** Path tick that is surely on disk: copies below it are stale. */
+        /** Entity age that is surely on disk: copies below it are stale. */
         public long tickFloor;
+        /** Assembled from world blocks. */
+        public boolean hasSource;
+        /** Autosaves left while blocks at the assemble source must not exist (0: done). */
+        public int sourceCleanup;
+        /** Autosaves left while blocks at a cancelled place must not exist (0: done). */
+        public int placedCleanup;
+        /** PLACED: autosaves left before the place is surely on disk. */
+        public int placeSaves;
+        /** REMOVED: autosaves left before the entry can go. */
+        public int removedSaves;
 
-        // Not saved: this server session only.
+        // Not saved: this session only.
+        /** After a restart: the cleanup or check still has to run in this session. */
+        public boolean needSourceCleanup, needPlacedCleanup, needPlaceCheck;
         public boolean seenThisSession;
         public long sessionMaxTick = -1;
         public int loadedChecks;
+        /** The Minecraft side's data (positions, cached blocks). */
+        public Object host;
 
-        public boolean pending() { return pendingSaves > 0; }
-
-        public boolean sourcePending() { return hasSource && sourcePendingSaves > 0; }
-
-        /** A new entry for a structure just assembled from the world ({@code fromWorld}) or spawned. */
+        /** A new entry for a structure about to be assembled from the world ({@code fromWorld}) or spawned. */
         public static Entry create(boolean fromWorld) {
             Entry e = new Entry();
             e.hasSource = fromWorld;
-            e.sourcePendingSaves = fromWorld ? PENDING_SAVES : 0;
+            e.sourceCleanup = fromWorld ? PENDING_SAVES : 0;
+            e.seenThisSession = true;
+            e.sessionMaxTick = 0;
             return e;
+        }
+
+        /** True once nothing about this structure needs remembering. */
+        /** Puts every field (saved and session) back to {@code o}'s values; the host stays. */
+        public void restore(Entry o) {
+            state = o.state; gen = o.gen; tickAtLastSave = o.tickAtLastSave; tickFloor = o.tickFloor;
+            hasSource = o.hasSource; sourceCleanup = o.sourceCleanup; placedCleanup = o.placedCleanup;
+            placeSaves = o.placeSaves; removedSaves = o.removedSaves;
+            needSourceCleanup = o.needSourceCleanup; needPlacedCleanup = o.needPlacedCleanup;
+            needPlaceCheck = o.needPlaceCheck; seenThisSession = o.seenThisSession;
+            sessionMaxTick = o.sessionMaxTick; loadedChecks = o.loadedChecks;
+        }
+
+        /** A detached copy of every field except the host. */
+        public Entry copy() {
+            Entry c = new Entry();
+            c.restore(this);
+            return c;
+        }
+
+        public boolean deletable() {
+            return state != State.MOVING && sourceCleanup == 0 && placedCleanup == 0 && placeSaves == 0
+                    && removedSaves == 0 && !needSourceCleanup && !needPlacedCleanup && !needPlaceCheck;
+        }
+
+        /** The saved fields as text, for the ledger file. */
+        public String encode() {
+            return "v2," + state.ordinal() + "," + gen + "," + tickAtLastSave + "," + tickFloor + "," + (hasSource ? 1 : 0)
+                    + "," + sourceCleanup + "," + placedCleanup + "," + placeSaves + "," + removedSaves;
+        }
+
+        /** Reads {@link #encode()}'s text. Throws IllegalArgumentException if it's damaged. */
+        public static Entry decode(String s) {
+            String[] p = s == null ? new String[0] : s.split(",", -1);
+            if (p.length != 10 || !"v2".equals(p[0])) throw new IllegalArgumentException("bad ledger entry: " + s);
+            try {
+                Entry e = new Entry();
+                int st = Integer.parseInt(p[1]);
+                if (st < 0 || st >= State.values().length) throw new IllegalArgumentException("bad state: " + s);
+                e.state = State.values()[st];
+                e.gen = Integer.parseInt(p[2]);
+                e.tickAtLastSave = Long.parseLong(p[3]);
+                e.tickFloor = Long.parseLong(p[4]);
+                if (!"0".equals(p[5]) && !"1".equals(p[5])) throw new IllegalArgumentException("bad flag: " + s);
+                e.hasSource = "1".equals(p[5]);
+                e.sourceCleanup = Integer.parseInt(p[6]);
+                e.placedCleanup = Integer.parseInt(p[7]);
+                e.placeSaves = Integer.parseInt(p[8]);
+                e.removedSaves = Integer.parseInt(p[9]);
+                if (e.gen < 0 || e.tickAtLastSave < 0 || e.tickFloor < 0 || e.sourceCleanup < 0 || e.placedCleanup < 0
+                        || e.placeSaves < 0 || e.removedSaves < 0) throw new IllegalArgumentException("negative: " + s);
+                return e;
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("bad ledger entry: " + s, ex);
+            }
         }
     }
 
-    public enum OnLoad {
-        /** A real copy: keep it running. */
-        KEEP,
-        /** A real copy of a structure whose place was lost in a crash: keep it and mark it moving again. */
-        KEEP_REVIVE,
-        /** A stale or duplicate copy: remove the entity, put no blocks anywhere. */
-        REMOVE_ENTITY,
-        /** The world kept the blocks and this copy is extra: remove the entity and the entry. */
-        REMOVE_ENTITY_AND_ENTRY,
-        /**
-         * Both the assembled-from blocks and the put-back blocks reached disk (a crash right after an
-         * assemble and a quick place): remove the entity, take the put-back copy out of the world
-         * again, and drop the entry. The original blocks stay where they always were.
-         */
-        REMOVE_ENTITY_UNDO_PLACE
-    }
+    public enum OnLoad { KEEP, REMOVE_ENTITY }
 
-    public enum OnUnseen {
-        WAIT, DROP_ENTRY, REBUILD,
-        /** As {@link OnLoad#REMOVE_ENTITY_UNDO_PLACE}, with no entity to remove. */
-        UNDO_PLACE
-    }
+    /** What to repair next for an entry; see {@link #nextTask}. */
+    public enum Task { NONE, CLEAN_SOURCE, CLEAN_PLACED, CHECK_PLACE, REBUILD }
+
+    /** Result of looking at a place after a restart. */
+    public enum PlaceCheck { COMPLETE, FILLABLE, BLOCKED }
 
     private LedgerRules() {}
 
+    // ------------------------------------------------------------------ sessions
+
     /**
-     * A structure entity has just loaded (or been spawned) and is about to run its first tick.
-     *
-     * @param e              its ledger entry, or null if the ledger has none
-     * @param entityGen      the generation saved in the entity
-     * @param entityTick     its path tick
-     * @param sourceShare    share of its blocks still at the place it was assembled from (read lazily)
-     * @param placedShare    share of its blocks at the place it was put back (read lazily)
+     * An entry for a structure the ledger didn't know (made before the ledger, or the ledger file
+     * was lost or damaged): taken in as it is, never removed.
      */
-    public static OnLoad onEntityLoaded(Entry e, int entityGen, long entityTick,
-                                        DoubleSupplier sourceShare, DoubleSupplier placedShare) {
-        if (e == null) return OnLoad.REMOVE_ENTITY; // the ledger was told it's gone, long ago
+    public static Entry adopted(int gen, long tick) {
+        Entry e = Entry.create(false);
+        e.gen = gen;
+        e.tickAtLastSave = e.tickFloor = e.sessionMaxTick = tick;
+        return e;
+    }
+
+    /** The ledger was read from disk at the start of a session (after a clean stop or a crash). */
+    public static void afterRestart(Entry e) {
+        e.needSourceCleanup = e.sourceCleanup > 0;
+        e.needPlacedCleanup = e.placedCleanup > 0;
+        e.needPlaceCheck = e.state == State.PLACED && e.placeSaves > 0;
+        e.seenThisSession = false;
+        e.sessionMaxTick = -1;
+        e.loadedChecks = 0;
+    }
+
+    /**
+     * An autosave is starting (called before the chunks are written). {@code loadedTick} is the
+     * entity's age if it is loaded now, else null. A countdown only runs once its repair has run
+     * in this session. Returns true if the entry can be deleted.
+     */
+    public static boolean onAutosave(Entry e, Long loadedTick) {
+        e.tickFloor = e.tickAtLastSave; // the previous autosave's chunk writes have surely finished
+        if (loadedTick != null) e.tickAtLastSave = loadedTick;
+        if (!e.needSourceCleanup && e.sourceCleanup > 0) e.sourceCleanup--;
+        if (!e.needPlacedCleanup && e.placedCleanup > 0) e.placedCleanup--;
+        if (!e.needPlaceCheck && e.placeSaves > 0) e.placeSaves--;
+        if (e.removedSaves > 0) e.removedSaves--;
+        return e.deletable();
+    }
+
+    /** The world was saved and flushed (server stop, dimension unload). Returns true if deletable. */
+    public static boolean onCleanUnload(Entry e, Long loadedTick) {
+        if (loadedTick != null) e.tickAtLastSave = loadedTick;
+        e.tickFloor = e.tickAtLastSave;
+        if (!e.needSourceCleanup) e.sourceCleanup = 0;
+        if (!e.needPlacedCleanup) e.placedCleanup = 0;
+        if (!e.needPlaceCheck) e.placeSaves = 0;
+        e.removedSaves = 0;
+        return e.deletable();
+    }
+
+    // ------------------------------------------------------------------ entities
+
+    /**
+     * A structure entity has loaded (or been spawned) and is about to run its first tick.
+     *
+     * @param e          its ledger entry, or null if the ledger has none
+     * @param entityGen  the generation saved in the entity
+     * @param entityTick its age
+     */
+    public static OnLoad onEntityLoaded(Entry e, int entityGen, long entityTick) {
+        if (e == null) return OnLoad.REMOVE_ENTITY; // the ledger dropped it long ago: placed or removed
+        if (e.state != State.MOVING) return OnLoad.REMOVE_ENTITY; // the blocks own it, or it was removed
         if (entityGen < e.gen) return OnLoad.REMOVE_ENTITY; // rebuilt since this copy was saved
-        if (e.state == State.REMOVED) return OnLoad.REMOVE_ENTITY;
         if (entityTick < e.tickFloor) return OnLoad.REMOVE_ENTITY; // an older save of the same entity
-        if (e.sessionMaxTick >= 0 && entityTick < e.sessionMaxTick) return OnLoad.REMOVE_ENTITY; // a newer copy already ran
-        boolean sourceThere = e.sourcePending() && sourceShare.getAsDouble() >= THERE_FRACTION;
-        boolean placedThere = e.state == State.PLACED && e.pending() && placedShare.getAsDouble() >= THERE_FRACTION;
-        if (sourceThere && placedThere) return OnLoad.REMOVE_ENTITY_UNDO_PLACE;
-        if (sourceThere) return OnLoad.REMOVE_ENTITY_AND_ENTRY; // the assemble never reached disk: the world kept the blocks
-        if (e.state == State.PLACED) {
-            if (!e.pending() || placedThere) return OnLoad.REMOVE_ENTITY_AND_ENTRY; // the place is on disk
-            return OnLoad.KEEP_REVIVE; // the place was lost in a crash; this copy is the structure
-        }
+        if (e.sessionMaxTick >= 0 && entityTick < e.sessionMaxTick) return OnLoad.REMOVE_ENTITY; // a newer copy ran
         return OnLoad.KEEP;
     }
 
-    /**
-     * An entry whose entity hasn't shown up this session, checked every 100 ticks.
-     *
-     * @param chunkLoaded whether the chunk where the entity was last known to be is loaded now
-     */
-    public static OnUnseen onUnseen(Entry e, boolean chunkLoaded, DoubleSupplier sourceShare, DoubleSupplier placedShare) {
-        if (e.seenThisSession) return OnUnseen.WAIT; // it exists; it's just unloaded now
-        if (e.state == State.REMOVED) return e.pending() ? OnUnseen.WAIT : OnUnseen.DROP_ENTRY;
-        if (!chunkLoaded) {
-            e.loadedChecks = 0;
-            return OnUnseen.WAIT;
-        }
-        if (++e.loadedChecks < LOADED_CHECKS_BEFORE_REBUILD) return OnUnseen.WAIT;
-        boolean sourceThere = e.sourcePending() && sourceShare.getAsDouble() >= THERE_FRACTION;
-        boolean placedThere = e.state == State.PLACED && e.pending() && placedShare.getAsDouble() >= THERE_FRACTION;
-        if (sourceThere && placedThere) return OnUnseen.UNDO_PLACE;
-        if (sourceThere) return OnUnseen.DROP_ENTRY; // the world still has the original blocks
-        if (e.state == State.PLACED) {
-            // Entity gone and blocks there: the place is on disk. Entity gone and no blocks: the
-            // place was lost in a crash after the entity's chunk was saved; rebuild it.
-            return !e.pending() || placedThere ? OnUnseen.DROP_ENTRY : OnUnseen.REBUILD;
-        }
-        return OnUnseen.REBUILD;
+    /** A loaded entity passed {@link #onEntityLoaded} (or is running): note its age. */
+    public static void seen(Entry e, long tick) {
+        e.seenThisSession = true;
+        if (tick > e.sessionMaxTick) e.sessionMaxTick = tick;
     }
 
-    /** Applies a rebuild: the new entity gets the next generation, starting at {@code tick}. */
+    // ------------------------------------------------------------------ commands (ledger written right after each)
+
+    /** About to put the structure back as blocks. */
+    public static void placing(Entry e) {
+        e.state = State.PLACED;
+        e.placeSaves = PENDING_SAVES;
+        e.needPlaceCheck = false;
+    }
+
+    /** A place failed and its blocks were taken out again: moving again, and those blocks must stay out. */
+    public static void placeUndone(Entry e) {
+        e.state = State.MOVING;
+        e.placeSaves = 0;
+        e.placedCleanup = PENDING_SAVES;
+        e.needPlacedCleanup = false; // already done in this session
+    }
+
+    /** About to delete the structure on purpose. */
+    public static void removing(Entry e) {
+        e.state = State.REMOVED;
+        e.removedSaves = PENDING_SAVES;
+    }
+
+    // ------------------------------------------------------------------ repairs
+
+    /**
+     * The next repair to make for this entry now, given which areas are loaded (nothing is ever
+     * loaded for it). Call every 100 ticks, repeatedly until NONE. REBUILD counts loaded checks,
+     * so it only comes after the entity's chunk has been loaded for a while without it.
+     */
+    public static Task nextTask(Entry e, boolean sourceLoaded, boolean placedLoaded, boolean knownChunkLoaded) {
+        if (e.needSourceCleanup && sourceLoaded) return Task.CLEAN_SOURCE;
+        if (e.needPlacedCleanup && placedLoaded) return Task.CLEAN_PLACED;
+        if (e.state == State.PLACED && e.needPlaceCheck && placedLoaded) return Task.CHECK_PLACE;
+        if (e.state == State.MOVING && !e.seenThisSession) {
+            if (!knownChunkLoaded) {
+                e.loadedChecks = 0;
+            } else if (++e.loadedChecks >= LOADED_CHECKS_BEFORE_REBUILD) {
+                return Task.REBUILD;
+            }
+        }
+        return Task.NONE;
+    }
+
+    /** Blocks at the source were removed (only those matching): count down again from now. */
+    public static void sourceCleaned(Entry e) {
+        e.needSourceCleanup = false;
+        e.sourceCleanup = PENDING_SAVES;
+    }
+
+    /** Blocks at the cancelled place were removed. */
+    public static void placedCleaned(Entry e) {
+        e.needPlacedCleanup = false;
+        e.placedCleanup = PENDING_SAVES;
+    }
+
+    /** The place was found complete, or its missing blocks were put back. */
+    public static void placeVerified(Entry e) {
+        e.needPlaceCheck = false;
+        e.placeSaves = PENDING_SAVES;
+    }
+
+    /**
+     * The place can't be completed (something now stands where a missing block goes): cancel it.
+     * The structure becomes an entity again (rebuilt from the backup, with the next generation,
+     * at age {@code tick}), and the place's blocks must be taken out. Write the ledger, spawn the
+     * rebuilt entity, then remove the blocks.
+     */
+    public static void placeFailed(Entry e, long tick) {
+        e.placeSaves = 0;
+        e.needPlaceCheck = false;
+        e.placedCleanup = PENDING_SAVES;
+        e.needPlacedCleanup = true;
+        rebuilt(e, tick);
+    }
+
+    /** Applies a rebuild: the new entity gets the next generation, starting at age {@code tick}. */
     public static void rebuilt(Entry e, long tick) {
         e.gen++;
         e.state = State.MOVING;
-        e.pendingSaves = PENDING_SAVES;
         e.tickAtLastSave = tick;
         e.tickFloor = tick;
         e.seenThisSession = true;
@@ -166,48 +307,8 @@ public final class LedgerRules {
         e.loadedChecks = 0;
     }
 
-    /** A loaded entity passed {@link #onEntityLoaded} (or is running): note its tick. */
-    public static void seen(Entry e, long tick) {
-        e.seenThisSession = true;
-        if (tick > e.sessionMaxTick) e.sessionMaxTick = tick;
-    }
-
-    /**
-     * An autosave is happening. {@code loadedTick} is the entity's path tick if it is loaded now
-     * (its chunk is being saved with it), else null. Returns true if the entry can be deleted.
-     */
-    public static boolean onAutosave(Entry e, Long loadedTick) {
-        e.tickFloor = e.tickAtLastSave; // the previous autosave's chunk writes have surely finished
-        if (loadedTick != null) e.tickAtLastSave = loadedTick;
-        if (e.pendingSaves > 0) e.pendingSaves--;
-        if (e.sourcePendingSaves > 0) e.sourcePendingSaves--;
-        return e.state != State.MOVING && e.pendingSaves == 0 && e.sourcePendingSaves == 0;
-    }
-
-    /** The world was saved and flushed on a clean shutdown or unload. Returns true if deletable. */
-    public static boolean onCleanUnload(Entry e, Long loadedTick) {
-        if (loadedTick != null) e.tickAtLastSave = loadedTick;
-        e.tickFloor = e.tickAtLastSave;
-        e.pendingSaves = 0;
-        e.sourcePendingSaves = 0;
-        return e.state != State.MOVING;
-    }
-
-    /** About to put the structure back as blocks. */
-    public static void placing(Entry e) {
-        e.state = State.PLACED;
-        e.pendingSaves = PENDING_SAVES;
-    }
-
-    /** About to delete the structure on purpose. */
-    public static void removing(Entry e) {
-        e.state = State.REMOVED;
-        e.pendingSaves = PENDING_SAVES;
-    }
-
-    /** A placed structure turned out not to be in the world after a crash: it's moving again. */
-    public static void revived(Entry e) {
-        e.state = State.MOVING;
-        e.pendingSaves = PENDING_SAVES;
+    /** Age for a rebuilt entity: above anything any older copy can have reached. */
+    public static long rebuildTick(Entry e) {
+        return Math.max(e.tickAtLastSave, e.sessionMaxTick) + 1;
     }
 }

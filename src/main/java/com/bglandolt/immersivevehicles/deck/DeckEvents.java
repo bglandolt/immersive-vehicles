@@ -61,7 +61,7 @@ public class DeckEvents {
             DeckTicker.tickWorld(event.world, null);
             if (event.world.getTotalWorldTime() % 100 == 0) {
                 StructureLedger ledger = StructureLedger.get(event.world);
-                if (ledger != null) ledger.checkUnseen();
+                if (ledger != null) ledger.repairAll();
             }
         }
     }

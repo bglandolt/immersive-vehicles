@@ -49,8 +49,13 @@ public class PlayerDeckCheckTest {
      * into a feet position and back would add rounding that lets the walker slip into walls).
      */
     static Box move(DeckGeometry g, Box body, double dx, double dy, double dz, boolean[] onGround) {
+        return move(g, Vec3.ZERO, body, dx, dy, dz, onGround);
+    }
+
+    /** The same with the structure at {@code o}, in world coordinates (as the game collides). */
+    static Box move(DeckGeometry g, Vec3 o, Box body, double dx, double dy, double dz, boolean[] onGround) {
         List<Box> hits = new ArrayList<>();
-        g.collectWorldBoxes(Vec3.ZERO, body.union(body.offset(dx, dy, dz)).grow(1), hits);
+        g.collectWorldBoxes(o, body.union(body.offset(dx, dy, dz)).grow(1), hits);
         double ody = dy, odx = dx, odz = dz;
         Box moved = body;
         for (Box s : hits) dy = s.calculateYOffset(moved, dy);
@@ -63,7 +68,7 @@ public class PlayerDeckCheckTest {
         if ((grounded || onGround[0]) && (dx != odx || dz != odz)) {
             // Step-up attempt, like vanilla's stepHeight.
             double sy = PlayerDeckCheck.STEP - 1.0E-4, sx = odx, sz = odz;
-            g.collectWorldBoxes(Vec3.ZERO, body.union(body.offset(sx, sy, sz)).grow(1), hits);
+            g.collectWorldBoxes(o, body.union(body.offset(sx, sy, sz)).grow(1), hits);
             Box m2 = body;
             for (Box s : hits) sy = s.calculateYOffset(m2, sy);
             m2 = m2.offset(0, sy, 0);

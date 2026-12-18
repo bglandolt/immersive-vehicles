@@ -4,6 +4,7 @@ import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.BlockGrid;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.LedgerRules;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBed;
 import net.minecraft.block.BlockDirectional;
@@ -16,6 +17,7 @@ import net.minecraft.block.BlockPistonExtension;
 import net.minecraft.block.BlockPistonMoving;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Blocks;
+import net.minecraft.inventory.IInventory;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.tileentity.TileEntity;
@@ -234,24 +236,6 @@ public final class BlockStructure {
         return new BlockStructure(t, palette, tiles);
     }
 
-    /**
-     * Removes this structure's blocks from the world at {@code origin}, quietly: tile entities go
-     * first so chests don't spill, and neighbours aren't updated so nothing pops off or flows in
-     * mid-way. Run right after {@link #capture}.
-     */
-    public void removeFromWorld(World world, BlockPos origin) {
-        for (int y = grid.sizeY - 1; y >= 0; y--) { // top down
-            for (int z = 0; z < grid.sizeZ; z++) {
-                for (int x = 0; x < grid.sizeX; x++) {
-                    if (grid.get(x, y, z) == 0) continue;
-                    BlockPos p = origin.add(x, y, z);
-                    if (world.getTileEntity(p) != null) world.removeTileEntity(p);
-                    world.setBlockState(p, Blocks.AIR.getDefaultState(), QUIET);
-                }
-            }
-        }
-    }
-
     /** First world position, if any, that would block putting the structure back at {@code origin}. */
     @Nullable
     public BlockPos findObstruction(World world, BlockPos origin) {
@@ -270,10 +254,12 @@ public final class BlockStructure {
 
     /** What {@link #placeInWorld} did. */
     public static final class PlaceResult {
-        /** Positions that now hold this structure's block. */
+        /** Positions this place changed, which an undo takes back out. */
         public final List<BlockPos> placed = new ArrayList<>();
         /** Blocks the world refused, and chest-like blocks whose saved contents found no tile entity. */
         public int failedBlocks, failedTiles;
+        /** Blocks that changed their own state when added and were set back to the saved state. */
+        public int adjusted;
 
         public boolean ok() { return failedBlocks == 0 && failedTiles == 0; }
     }
@@ -292,12 +278,17 @@ public final class BlockStructure {
                     if (grid.get(x, y, z) == 0) continue;
                     BlockPos p = origin.add(x, y, z);
                     IBlockState want = getState(x, y, z);
+                    IBlockState before = world.getBlockState(p);
                     world.setBlockState(p, want, QUIET);
-                    if (world.getBlockState(p).getBlock() != want.getBlock()) { // block only: some blocks adjust their own state when added
+                    IBlockState after = world.getBlockState(p);
+                    // Anything we changed is ours to take back out, even a block that turned
+                    // itself into another one as it was added (concrete powder next to water).
+                    // Leaving that behind after a failed place would copy the block.
+                    if (after != before) r.placed.add(p);
+                    if (after.getBlock() != want.getBlock()) {
                         r.failedBlocks++;
                         continue;
                     }
-                    r.placed.add(p);
                     NBTTagCompound tag = tiles.get(grid.index(x, y, z));
                     if (tag != null) {
                         TileEntity te = world.getTileEntity(p);
@@ -315,8 +306,9 @@ public final class BlockStructure {
                 }
             }
         }
-        // Now that everything is in place, let neighbours react once (redstone, fences, grass...).
         if (r.ok()) {
+            // Exact states (a block may have turned itself when added), then let neighbours react once.
+            for (BlockPos p : r.placed) if (exactState(world, p, origin)) r.adjusted++;
             for (BlockPos p : r.placed) world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);
         }
         return r;
@@ -325,39 +317,18 @@ public final class BlockStructure {
     /** Takes back out what a failed {@link #placeInWorld} put in, quietly, chest contents included. */
     public void undoPlace(World world, PlaceResult r) {
         for (int i = r.placed.size() - 1; i >= 0; i--) {
-            BlockPos p = r.placed.get(i);
-            if (world.getTileEntity(p) != null) world.removeTileEntity(p);
-            world.setBlockState(p, Blocks.AIR.getDefaultState(), QUIET);
+            removeQuietly(world, r.placed.get(i));
         }
-    }
-
-    /**
-     * Share (0 to 1) of this structure's blocks that are in the world at {@code origin} as the same
-     * block. Used only after a crash, to see whether an assemble or a place reached disk. Loads the
-     * chunks it reads.
-     */
-    public double shareInWorld(World world, BlockPos origin) {
-        int total = 0, same = 0;
-        for (int y = 0; y < grid.sizeY; y++) {
-            for (int z = 0; z < grid.sizeZ; z++) {
-                for (int x = 0; x < grid.sizeX; x++) {
-                    if (grid.get(x, y, z) == 0) continue;
-                    total++;
-                    BlockPos p = origin.add(x, y, z);
-                    if (world.isOutsideBuildHeight(p)) continue;
-                    if (world.getBlockState(p).getBlock() == getState(x, y, z).getBlock()) same++;
-                }
-            }
-        }
-        return total == 0 ? 0 : (double) same / total;
     }
 
     /**
      * Takes this structure out of the world at {@code origin}, but only where the world holds the
-     * same block, so nothing else built there since is touched. Used to undo a place that reached
-     * disk alongside the original blocks after a crash.
+     * same block, so nothing else built there since is touched, and never where {@code keep} says
+     * the block belongs to a structure that was put back. Chest contents are emptied first so
+     * nothing drops and a screen still open on the chest finds it empty. Top down, quietly.
+     * Returns the number of blocks removed. The caller closes stale screens afterwards.
      */
-    public int removeMatching(World world, BlockPos origin) {
+    public int removeMatching(World world, BlockPos origin, @Nullable java.util.function.Predicate<BlockPos> keep) {
         int removed = 0;
         for (int y = grid.sizeY - 1; y >= 0; y--) {
             for (int z = 0; z < grid.sizeZ; z++) {
@@ -365,13 +336,110 @@ public final class BlockStructure {
                     if (grid.get(x, y, z) == 0) continue;
                     BlockPos p = origin.add(x, y, z);
                     if (world.isOutsideBuildHeight(p) || world.getBlockState(p).getBlock() != getState(x, y, z).getBlock()) continue;
-                    if (world.getTileEntity(p) != null) world.removeTileEntity(p);
-                    world.setBlockState(p, Blocks.AIR.getDefaultState(), QUIET);
+                    if (keep != null && keep.test(p)) continue;
+                    removeQuietly(world, p);
                     removed++;
                 }
             }
         }
         return removed;
+    }
+
+    /** True if this structure, put at {@code origin}, has a block at {@code p}. */
+    public boolean covers(BlockPos origin, BlockPos p) {
+        int x = p.getX() - origin.getX(), y = p.getY() - origin.getY(), z = p.getZ() - origin.getZ();
+        return x >= 0 && y >= 0 && z >= 0 && x < grid.sizeX && y < grid.sizeY && z < grid.sizeZ && grid.get(x, y, z) != 0;
+    }
+
+    /** True if this structure at {@code origin} and {@code other} at {@code otherOrigin} share a block position. */
+    public boolean overlaps(BlockPos origin, BlockStructure other, BlockPos otherOrigin) {
+        for (int y = 0; y < grid.sizeY; y++)
+            for (int z = 0; z < grid.sizeZ; z++)
+                for (int x = 0; x < grid.sizeX; x++)
+                    if (grid.get(x, y, z) != 0 && other.covers(otherOrigin, origin.add(x, y, z))) return true;
+        return false;
+    }
+
+    private static void removeQuietly(World world, BlockPos p) {
+        TileEntity te = world.getTileEntity(p);
+        if (te != null) {
+            if (te instanceof IInventory) ((IInventory) te).clear(); // already copied into the structure
+            world.removeTileEntity(p);
+        }
+        world.setBlockState(p, Blocks.AIR.getDefaultState(), QUIET);
+    }
+
+    /**
+     * After a crash, a put-back structure at {@code origin} may be only partly on disk. COMPLETE
+     * if every block is there, FILLABLE if the missing ones can go back (their places are free),
+     * BLOCKED if something now stands in one. Reads loaded chunks only (the caller checks).
+     */
+    public LedgerRules.PlaceCheck checkPlaced(World world, BlockPos origin) {
+        boolean missing = false;
+        for (int y = 0; y < grid.sizeY; y++) {
+            for (int z = 0; z < grid.sizeZ; z++) {
+                for (int x = 0; x < grid.sizeX; x++) {
+                    if (grid.get(x, y, z) == 0) continue;
+                    BlockPos p = origin.add(x, y, z);
+                    if (world.isOutsideBuildHeight(p)) return LedgerRules.PlaceCheck.BLOCKED;
+                    IBlockState there = world.getBlockState(p);
+                    if (there.getBlock() == getState(x, y, z).getBlock()) continue;
+                    if (!there.getBlock().isReplaceable(world, p)) return LedgerRules.PlaceCheck.BLOCKED;
+                    missing = true;
+                }
+            }
+        }
+        return missing ? LedgerRules.PlaceCheck.FILLABLE : LedgerRules.PlaceCheck.COMPLETE;
+    }
+
+    /** Puts back the blocks (with their tile entity data) missing at {@code origin}. Returns how many. */
+    public int fillMissing(World world, BlockPos origin) {
+        List<BlockPos> filled = new ArrayList<>();
+        for (int y = 0; y < grid.sizeY; y++) {
+            for (int z = 0; z < grid.sizeZ; z++) {
+                for (int x = 0; x < grid.sizeX; x++) {
+                    if (grid.get(x, y, z) == 0) continue;
+                    BlockPos p = origin.add(x, y, z);
+                    if (world.getBlockState(p).getBlock() == getState(x, y, z).getBlock()) continue;
+                    if (setWithTile(world, p, x, y, z)) filled.add(p);
+                }
+            }
+        }
+        for (BlockPos p : filled) exactState(world, p, origin);
+        for (BlockPos p : filled) world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);
+        return filled.size();
+    }
+
+    /** Sets one cell's block and tile entity data. False if the world refused the block. */
+    private boolean setWithTile(World world, BlockPos p, int x, int y, int z) {
+        IBlockState want = getState(x, y, z);
+        world.setBlockState(p, want, QUIET);
+        if (world.getBlockState(p).getBlock() != want.getBlock()) return false;
+        NBTTagCompound tag = tiles.get(grid.index(x, y, z));
+        if (tag != null) {
+            TileEntity te = world.getTileEntity(p);
+            if (te == null) return false;
+            NBTTagCompound copy = tag.copy();
+            copy.setInteger("x", p.getX());
+            copy.setInteger("y", p.getY());
+            copy.setInteger("z", p.getZ());
+            te.readFromNBT(copy);
+            te.markDirty();
+        }
+        return true;
+    }
+
+    /**
+     * Some blocks change their own state when added (a chest turns to face a neighbouring chest).
+     * Setting the same block again doesn't call onBlockAdded, so this restores the saved state
+     * exactly. Returns true if it had to.
+     */
+    private boolean exactState(World world, BlockPos p, BlockPos origin) {
+        IBlockState want = getState(p.getX() - origin.getX(), p.getY() - origin.getY(), p.getZ() - origin.getZ());
+        IBlockState now = world.getBlockState(p);
+        if (now == want || now.getBlock() != want.getBlock()) return false;
+        world.setBlockState(p, want, QUIET);
+        return true;
     }
 
     // ------------------------------------------------------------------ save / sync

@@ -113,24 +113,9 @@ public class CommandDeck extends CommandBase {
      * Records a new structure in the ledger, then spawns it. If the world refuses the entity, the
      * ledger entry is dropped again and nothing changed. Returns false in that case.
      */
-    static boolean recordAndSpawn(World world, EntityMovingPlatform deck, @Nullable BlockPos source) {
+    static boolean recordAndSpawn(World world, EntityMovingPlatform deck) {
         StructureLedger ledger = StructureLedger.get(world);
-        if (ledger != null) ledger.create(deck, source);
-        if (world.spawnEntity(deck)) return true;
-        if (ledger != null) ledger.forget(deck.getUniqueID());
-        return false;
-    }
-
-    /**
-     * Players with a chest (or any block screen) open in blocks that just left the world: close it
-     * now, before their next click is handled, so they can't take items out of a chest whose
-     * contents already went into the structure (a duplicate).
-     */
-    static void closeStaleContainers(World world) {
-        for (EntityPlayer p : world.playerEntities) {
-            if (!(p instanceof EntityPlayerMP) || p.openContainer == p.inventoryContainer) continue;
-            if (!p.openContainer.canInteractWith(p)) ((EntityPlayerMP) p).closeScreen();
-        }
+        return ledger != null ? ledger.spawnNew(deck) : world.spawnEntity(deck);
     }
 
     // ------------------------------------------------------------------ subcommands
@@ -142,7 +127,7 @@ public class CommandDeck extends CommandBase {
         PingPongPath path = readPath(player, args, 1, start);
         EntityMovingPlatform deck = new EntityMovingPlatform(player.world, path,
                 BlockStructure.flat(SIZE, SIZE, Blocks.PLANKS.getDefaultState()), DeckGeometry.flatFloor(SIZE, SIZE));
-        if (!recordAndSpawn(player.world, deck, null)) throw new CommandException("The world refused the deck.");
+        if (!recordAndSpawn(player.world, deck)) throw new CommandException("The world refused the deck.");
         sender.sendMessage(new TextComponentString("Deck spawned, " + describe(path) + "."));
     }
 
@@ -175,13 +160,14 @@ public class CommandDeck extends CommandBase {
 
         Vec3 start = new Vec3(origin.getX(), origin.getY(), origin.getZ());
         PingPongPath path = readPath(player, args, 7, start);
-        // Ledger first, then the entity, and only then take the blocks out: a crash at any point
-        // leaves either the blocks or the structure, never both and never neither.
-        if (!recordAndSpawn(world, new EntityMovingPlatform(world, path, structure, geometry), origin)) {
+        // Backup and ledger first, then the entity, then the blocks go and those chunks are saved
+        // (StructureLedger / LedgerDriver.assemble): after a crash at any point the ledger says who
+        // owns the blocks and the world is repaired to match.
+        EntityMovingPlatform deck = new EntityMovingPlatform(world, path, structure, geometry);
+        StructureLedger ledger = StructureLedger.get(world);
+        if (ledger == null || !ledger.assemble(deck, origin)) {
             throw new CommandException("The world refused the moving structure; nothing was changed.");
         }
-        structure.removeFromWorld(world, origin);
-        closeStaleContainers(world);
 
         String skipped = "";
         if (report.liquids > 0) skipped += ", left out " + report.liquids + " liquid";
@@ -214,17 +200,16 @@ public class CommandDeck extends CommandBase {
                 aboard.add(e);
             }
         }
+        // The ledger says PLACED before a block is set; if a block is refused anyway, everything is
+        // taken back out and it keeps moving, untouched (LedgerDriver.place).
         StructureLedger ledger = StructureLedger.get(world);
-        if (ledger != null) ledger.placing(deck, at);
-        BlockStructure.PlaceResult result = s.placeInWorld(world, at);
-        if (!result.ok()) {
-            // Something refused a block or a chest's contents: take it all back out and keep moving.
-            s.undoPlace(world, result);
-            if (ledger != null) ledger.placeUndone(deck);
+        if (ledger == null) throw new CommandException("No ledger for this world.");
+        if (!ledger.place(deck, at)) {
+            BlockStructure.PlaceResult result = ledger.lastPlace(deck);
             throw new CommandException(String.format("Couldn't place it (%d blocks and %d chest-like blocks refused, "
-                    + "perhaps a protected area). It's still moving, with everything in it.", result.failedBlocks, result.failedTiles));
+                    + "perhaps a protected area). It's still moving, with everything in it.",
+                    result == null ? 0 : result.failedBlocks, result == null ? 0 : result.failedTiles));
         }
-        deck.removeByLedger();
         for (Entity e : aboard) {
             if (e instanceof EntityPlayerMP) {
                 ((EntityPlayerMP) e).connection.setPlayerLocation(e.posX + dx, e.posY + dy, e.posZ + dz, e.rotationYaw, e.rotationPitch);
@@ -248,8 +233,8 @@ public class CommandDeck extends CommandBase {
         }
         StructureLedger ledger = StructureLedger.get(world);
         for (EntityMovingPlatform deck : found) {
-            if (ledger != null) ledger.removing(deck, "/ivdeck clear");
-            deck.removeByLedger();
+            if (ledger != null) ledger.clear(deck, "/ivdeck clear");
+            else deck.removeByLedger();
         }
         sender.sendMessage(new TextComponentString("Removed " + found.size() + " moving structure(s). "
                 + "Copies are in this world's data/immersivevehicles/removed folder."));

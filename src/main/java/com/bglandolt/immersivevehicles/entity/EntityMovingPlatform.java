@@ -67,19 +67,17 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Entity ids carried last tick (grounded or airborne over the deck). */
     public Set<Integer> attached = new HashSet<>();
     /** Server only: what the server knows about each player on or near this deck (RiderSyncServer). */
-    public final Map<Integer, RiderSyncServer.RiderState> riders = new HashMap<>();
+    public final Map<Integer, com.bglandolt.immersivevehicles.core.RiderCheck.State> riders = new HashMap<>();
     /** Server only: whether the last rider sync had anyone in it. */
     public boolean hadRidersLastSync;
 
-    // Ledger (review item 3, StructureLedger). Saved: IVLedger, IVGen, IVAge.
+    // Ledger (review item 3, StructureLedger). Saved: IVLedgerId, IVGen, IVAge.
     /** Server ticks this structure has run, all copies counted (a rebuild continues the count). Never goes down. */
     private long age;
     /** Raised each time the ledger rebuilds this structure from its backup. */
     private int ledgerGen;
-    /** Known to the ledger. False for structures saved before the ledger existed (adopted on load). */
-    private boolean ledgerTracked;
-    /** Made in this session (not read from disk): a missing ledger entry means a bug, not a stale copy. */
-    private boolean fresh;
+    /** Id of the ledger file that knows this structure; null for structures from before the ledger. */
+    @Nullable private String ledgerId;
     /** Passed the ledger's check on its first server tick. Clients: always. */
     private boolean verified;
     /** Set just before this mod removes the structure, so setDead can tell it from /kill and the like. */
@@ -102,8 +100,6 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.structure = structure;
         this.geometry = geometry;
         this.pathTick = 0;
-        this.ledgerTracked = true; // the command records it in the ledger before spawning it
-        this.fresh = true;
         Vec3 p = path.positionAt(0);
         setPosition(p.x, p.y, p.z);
         snapRenderPositions();
@@ -133,11 +129,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     public int getLedgerGen() { return ledgerGen; }
 
-    public boolean isLedgerTracked() { return ledgerTracked; }
+    @Nullable
+    public String getLedgerId() { return ledgerId; }
 
-    public void setLedgerTracked() { ledgerTracked = true; }
-
-    public boolean isFresh() { return fresh; }
+    public void setLedgerId(String id) { ledgerId = id; }
 
     /** Removal decided by the ledger, a place or /ivdeck clear: not reported as an outside removal. */
     public void removeByLedger() {
@@ -204,12 +199,13 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             return;
         }
         if (!world.isRemote) {
+            StructureLedger ledger = StructureLedger.get(world);
             if (!verified) {
-                StructureLedger ledger = StructureLedger.get(world);
                 if (ledger != null && !ledger.verify(this)) return;
                 verified = true;
             }
             age++;
+            if (ledger != null) ledger.seen(this);
         } else {
             verified = true;
         }
@@ -282,9 +278,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (!world.isRemote && !isDead && !removedByUs && verified && path != null) {
             ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
                     + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
-            StructureLedger ledger = StructureLedger.get(world);
-            if (ledger != null) ledger.removing(this, "removed by something other than this mod (such as /kill)");
             removedByUs = true;
+            StructureLedger ledger = StructureLedger.get(world);
+            if (ledger != null) ledger.clear(this, "removed by something other than this mod (such as /kill)");
         }
         super.setDead();
     }
@@ -322,6 +318,22 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     // ------------------------------------------------------------------ save / sync
 
+    /**
+     * Minecraft refuses an entity whose id is already loaded but leaves it in its chunk, to be
+     * saved again. A second copy of a running structure (possible after a crash) marks itself dead
+     * here so it is dropped instead; the running copy is the one the ledger already checked.
+     */
+    @Override
+    public void readFromNBT(NBTTagCompound compound) {
+        super.readFromNBT(compound);
+        if (world != null && !world.isRemote && StructureLedger.otherCopyLoaded(world, this)) {
+            ImmersiveVehicles.LOG.info("Moving structure {}: a second saved copy loaded while the first is running; dropped it.",
+                    getUniqueID());
+            removedByUs = true;
+            isDead = true;
+        }
+    }
+
     @Override
     protected void readEntityFromNBT(NBTTagCompound tag) {
         BlockStructure read;
@@ -334,7 +346,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             read = BlockStructure.flat(Math.max(1, tag.getInteger("SizeX")), Math.max(1, tag.getInteger("SizeZ")),
                     block.getStateFromMeta(tag.getInteger("Meta")));
         }
-        ledgerTracked = tag.getBoolean("IVLedger");
+        ledgerId = tag.hasKey("IVLedgerId") ? tag.getString("IVLedgerId") : null;
         ledgerGen = tag.getInteger("IVGen");
         age = tag.getLong("IVAge");
         DeckGeometry g = read == null ? null : read.buildGeometry(world);
@@ -368,7 +380,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             return;
         }
         write(tag, true);
-        tag.setBoolean("IVLedger", ledgerTracked);
+        if (ledgerId != null) tag.setString("IVLedgerId", ledgerId);
         tag.setInteger("IVGen", ledgerGen);
         tag.setLong("IVAge", age);
     }
@@ -389,12 +401,13 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * the ledger gives it, at the path tick it last saw. Null if the backup has no usable blocks.
      */
     @Nullable
-    public static EntityMovingPlatform fromBackup(World world, NBTTagCompound backup, UUID id, int gen, long age, long pathTick) {
+    public static EntityMovingPlatform fromBackup(World world, NBTTagCompound backup, UUID id, int gen, long age, long pathTick,
+                                                  String ledgerId) {
         EntityMovingPlatform e = new EntityMovingPlatform(world);
         e.readEntityFromNBT(backup);
         if (e.path == null) return null;
         e.setUniqueId(id);
-        e.ledgerTracked = true;
+        e.ledgerId = ledgerId;
         e.ledgerGen = gen;
         e.age = age;
         e.pathTick = pathTick;
