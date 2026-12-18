@@ -1,6 +1,8 @@
 # Third-party notices
 
-No third-party source code is included in this project yet. The prototype was written fresh after reading the projects below.
+No third-party source code is included in this project yet. Everything was written fresh after reading the projects below.
+
+**Recurrent Complex file format (stage 3).** `core/RcstReader` reads .rcst files, the structure format of Recurrent Complex by Lukas Tenbrink (MIT licence) and its library IvToolkit (Apache License 2.0). Our reader was written from the file layout; no Recurrent Complex or IvToolkit code is copied. Reading a file format needs no notice, but credit is fair: "Reads Recurrent Complex structure files (.rcst)."
 
 When code is ported from them, add the notices here and keep the original file headers:
 

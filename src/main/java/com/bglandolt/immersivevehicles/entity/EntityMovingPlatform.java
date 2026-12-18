@@ -1,34 +1,48 @@
 package com.bglandolt.immersivevehicles.entity;
 
+import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
 import com.bglandolt.immersivevehicles.deck.McBox;
+import com.bglandolt.immersivevehicles.deck.McTerrain;
+import com.bglandolt.immersivevehicles.deck.RiderSyncServer;
+import com.bglandolt.immersivevehicles.structure.BlockStructure;
+import com.bglandolt.immersivevehicles.structure.StructureLedger;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.block.Block;
-import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.network.datasync.DataParameter;
 import net.minecraft.network.datasync.DataSerializers;
 import net.minecraft.network.datasync.EntityDataManager;
 import net.minecraft.util.DamageSource;
-import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.AxisAlignedBB;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import net.minecraftforge.common.util.ITeleporter;
 import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.registry.IEntityAdditionalSpawnData;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
+import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
- * Stage 1 moving structure: a flat floor of one block type (default 5x5 oak planks) that travels
- * back and forth on a {@link PingPongPath}.
+ * A moving structure: any block layout ({@link BlockStructure}, stage 2), stage 1's 5x5 oak floor
+ * by default, travelling back and forth on a {@link PingPongPath} (or standing still).
  *
  * Deliberately extends {@link Entity}, not EntityBoat (MovingWorld's choice), so it carries none of
  * the boat's single-rider, water and damage behaviour.
@@ -49,8 +63,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     private PingPongPath path;
     private long pathTick;
-    private int sizeX = 5, sizeZ = 5;
-    private IBlockState deckState = Blocks.PLANKS.getDefaultState();
+    private BlockStructure structure = BlockStructure.flat(5, 5, Blocks.PLANKS.getDefaultState());
     private DeckGeometry geometry = DeckGeometry.flatFloor(5, 5);
 
     /** Set by onUpdate, consumed by DeckTicker: the world updated this deck this tick. */
@@ -59,6 +72,25 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public int ticksSinceWorldUpdate;
     /** Entity ids carried last tick (grounded or airborne over the deck). */
     public Set<Integer> attached = new HashSet<>();
+    /** Server only: what the server knows about each player on or near this deck (RiderSyncServer). */
+    public final Map<Integer, com.bglandolt.immersivevehicles.core.RiderCheck.State> riders = new HashMap<>();
+    /** Server only: whether the last rider sync had anyone in it. */
+    public boolean hadRidersLastSync;
+
+    // Ledger (review item 3, StructureLedger). Saved: IVLedgerId, IVGen, IVAge.
+    /** Server ticks this structure has run, all copies counted (a rebuild continues the count). Never goes down. */
+    private long age;
+    /** Raised each time the ledger rebuilds this structure from its backup. */
+    private int ledgerGen;
+    /** Id of the ledger file that knows this structure; null for structures from before the ledger. */
+    @Nullable private String ledgerId;
+    /** Passed the ledger's check on its first server tick. Clients: always. */
+    private boolean verified;
+    /** Set just before this mod removes the structure, so setDead can tell it from /kill and the like. */
+    private boolean removedByUs;
+    /** Blocks that couldn't be read (a removed mod): kept as they were, the structure stays inert. */
+    @Nullable private NBTTagCompound unreadable;
+    private boolean warnedUnreadable;
 
     public EntityMovingPlatform(World world) {
         super(world);
@@ -67,13 +99,12 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.setSize(5.0F, 1.0F);
     }
 
-    public EntityMovingPlatform(World world, PingPongPath path, int sizeX, int sizeZ, IBlockState state) {
+    /** The structure must have collision (see {@link BlockStructure#buildGeometry}); geometry is its result. */
+    public EntityMovingPlatform(World world, PingPongPath path, BlockStructure structure, DeckGeometry geometry) {
         this(world);
         this.path = path;
-        this.sizeX = sizeX;
-        this.sizeZ = sizeZ;
-        this.deckState = state;
-        this.geometry = DeckGeometry.flatFloor(sizeX, sizeZ);
+        this.structure = structure;
+        this.geometry = geometry;
         this.pathTick = 0;
         Vec3 p = path.positionAt(0);
         setPosition(p.x, p.y, p.z);
@@ -84,15 +115,97 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     public DeckGeometry getGeometry() { return geometry; }
 
-    public IBlockState getDeckState() { return deckState; }
-
-    public int getSizeX() { return sizeX; }
-
-    public int getSizeZ() { return sizeZ; }
+    public BlockStructure getStructure() { return structure; }
 
     public Vec3 getOrigin() { return McBox.pos(this); }
 
     public boolean hasPath() { return path != null; }
+
+    public long getPathTick() { return pathTick; }
+
+    /** Where the structure is (or was, or will be) at a path tick. */
+    public Vec3 originAt(long tick) { return path.positionAt(Math.max(0, tick)); }
+
+    /** Blocks per tick along its path, 0 if none. */
+    public double getSpeed() { return path == null ? 0 : path.speed; }
+
+    public boolean isVerified() { return verified; }
+
+    public long getAge() { return age; }
+
+    public int getLedgerGen() { return ledgerGen; }
+
+    @Nullable
+    public String getLedgerId() { return ledgerId; }
+
+    public void setLedgerId(String id) { ledgerId = id; }
+
+    /** Removal decided by the ledger, a place or /ivdeck clear: not reported as an outside removal. */
+    public void removeByLedger() {
+        removedByUs = true;
+        setDead();
+    }
+
+    /**
+     * Server: false while the chunk the structure would move into isn't loaded. Moving an entity
+     * into an unloaded chunk leaves it in no chunk at all, and it is then never saved: a whole
+     * structure lost. It waits at the edge instead.
+     */
+    public boolean canAdvance() {
+        if (world.isRemote || path == null) return true;
+        Vec3 next = path.positionAt(pathTick + 1);
+        int cx = MathHelper.floor(next.x) >> 4, cz = MathHelper.floor(next.z) >> 4;
+        if (cx == MathHelper.floor(posX) >> 4 && cz == MathHelper.floor(posZ) >> 4) return true;
+        return world.getChunkProvider().getLoadedChunk(cx, cz) != null;
+    }
+
+    /** Server: turns back when blocked, waits when blocked both ways (review item 4). */
+    private final TerrainCollision.Gate gate = new TerrainCollision.Gate();
+
+    /**
+     * Whether the structure may take its next step this tick. Server: the next chunk must be
+     * loaded, and the step must not run it (or a rider it carries) into terrain or another
+     * structure; if it would, it turns back, or waits when blocked both ways. Client: only waits
+     * while blocked, so a rider isn't pushed into a wall before the server's turn-back arrives;
+     * the server decides and syncs.
+     */
+    public boolean mayMove() {
+        if (path == null) return true;
+        if (world.isRemote) return checkMove(false) != TerrainCollision.Result.BLOCKED;
+        if (!canAdvance()) return false;
+        return gate.step(() -> checkMove(true), this::reverse);
+    }
+
+    /** The collision check for the step from where the structure is to its next path tick. */
+    private TerrainCollision.Result checkMove(boolean server) {
+        Vec3 from = getOrigin();
+        Vec3 to = path.positionAt(pathTick + 1);
+        if (from.x == to.x && from.y == to.y && from.z == to.z) return TerrainCollision.Result.CLEAR;
+        List<Box> riders = new ArrayList<>();
+        for (Integer id : attached) {
+            Entity e = world.getEntityByID(id);
+            if (e instanceof EntityLivingBase && !e.isDead && !e.noClip && !e.isRiding()) riders.add(McBox.of(e.getEntityBoundingBox()));
+        }
+        List<TerrainCollision.Other> others = new ArrayList<>();
+        for (EntityMovingPlatform o : DeckRegistry.get(world)) {
+            if (o == this || o.isDead || o.geometry == null) continue;
+            others.add(new TerrainCollision.Other(o.geometry, o.getOrigin()));
+        }
+        return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
+    }
+
+    /** Server: heads the other way from where it is (no jump), and tells clients now. */
+    private void reverse() {
+        long t = path.reverseTick(pathTick);
+        if (t == pathTick) return;
+        pathTick = t;
+        syncNow();
+    }
+
+    /** Server, while held: keeps clients from running ahead. */
+    public void syncNow() {
+        if (!world.isRemote) dataManager.set(SYNC_TICK, (int) (pathTick & 0x7FFFFFFF));
+    }
 
     // ------------------------------------------------------------------ movement
 
@@ -123,8 +236,27 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public void onUpdate() {
         // No super.onUpdate(): no fire, water, portal or fall handling for a structure.
         if (path == null) {
-            if (!world.isRemote) setDead();
+            if (unreadable != null) {
+                if (!warnedUnreadable && !world.isRemote) {
+                    warnedUnreadable = true;
+                    ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} has no blocks this game can read (a removed mod?). "
+                            + "It is kept, unchanged and still, until they can be read again.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
+                }
+                return;
+            }
+            if (!world.isRemote) removeByLedger();
             return;
+        }
+        if (!world.isRemote) {
+            StructureLedger ledger = StructureLedger.get(world);
+            if (!verified) {
+                if (ledger != null && !ledger.verify(this)) return;
+                verified = true;
+            }
+            age++;
+            if (ledger != null) ledger.seen(this);
+        } else {
+            verified = true;
         }
         ticksExisted++;
         updatedThisTick = true;
@@ -179,6 +311,29 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         dataManager.register(SYNC_TICK, 0);
     }
 
+    /** Structures don't change dimension (a lost copy in a dimension the ledger isn't watching). */
+    @Override
+    @Nullable
+    public Entity changeDimension(int dimension, ITeleporter teleporter) {
+        return null;
+    }
+
+    /**
+     * Something other than this mod removing the structure (such as /kill): the ledger records it
+     * as removed, so it isn't rebuilt later, and keeps a copy in its removed folder.
+     */
+    @Override
+    public void setDead() {
+        if (!world.isRemote && !isDead && !removedByUs && verified && path != null) {
+            ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
+                    + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
+            removedByUs = true;
+            StructureLedger ledger = StructureLedger.get(world);
+            if (ledger != null) ledger.clear(this, "removed by something other than this mod (such as /kill)");
+        }
+        super.setDead();
+    }
+
     @Override
     public boolean canBeCollidedWith() {
         return false; // deck blocks are hit through the collision hook, not as an entity
@@ -212,14 +367,48 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     // ------------------------------------------------------------------ save / sync
 
+    /**
+     * Minecraft refuses an entity whose id is already loaded but leaves it in its chunk, to be
+     * saved again. A second copy of a running structure (possible after a crash) marks itself dead
+     * here so it is dropped instead; the running copy is the one the ledger already checked.
+     */
+    @Override
+    public void readFromNBT(NBTTagCompound compound) {
+        super.readFromNBT(compound);
+        if (world != null && !world.isRemote && StructureLedger.otherCopyLoaded(world, this)) {
+            ImmersiveVehicles.LOG.info("Moving structure {}: a second saved copy loaded while the first is running; dropped it.",
+                    getUniqueID());
+            removedByUs = true;
+            isDead = true;
+        }
+    }
+
     @Override
     protected void readEntityFromNBT(NBTTagCompound tag) {
-        sizeX = Math.max(1, tag.getInteger("SizeX"));
-        sizeZ = Math.max(1, tag.getInteger("SizeZ"));
-        Block block = Block.getBlockFromName(tag.getString("Block"));
-        if (block == null || block == Blocks.AIR) block = Blocks.PLANKS;
-        deckState = block.getStateFromMeta(tag.getInteger("Meta"));
-        geometry = DeckGeometry.flatFloor(sizeX, sizeZ);
+        BlockStructure read;
+        if (tag.hasKey("Structure")) {
+            read = BlockStructure.readNBT(tag.getCompoundTag("Structure"));
+        } else {
+            // Stage 1 save: a flat floor of one block.
+            Block block = Block.getBlockFromName(tag.getString("Block"));
+            if (block == null || block == Blocks.AIR) block = Blocks.PLANKS;
+            read = BlockStructure.flat(Math.max(1, tag.getInteger("SizeX")), Math.max(1, tag.getInteger("SizeZ")),
+                    block.getStateFromMeta(tag.getInteger("Meta")));
+        }
+        ledgerId = tag.hasKey("IVLedgerId") ? tag.getString("IVLedgerId") : null;
+        ledgerGen = tag.getInteger("IVGen");
+        age = tag.getLong("IVAge");
+        DeckGeometry g = read == null ? null : read.buildGeometry(world);
+        if (g == null) {
+            // Nothing solid left (blocks from a removed mod, or damaged data). Keep the data as it
+            // is, so nothing is lost if the mod comes back; the structure stays still and inert.
+            path = null;
+            if (!world.isRemote) unreadable = tag.copy();
+            return;
+        }
+        unreadable = null;
+        structure = read;
+        geometry = g;
         NBTTagCompound p = tag.getCompoundTag("Path");
         path = new PingPongPath(
                 new Vec3(p.getDouble("SX"), p.getDouble("SY"), p.getDouble("SZ")),
@@ -233,12 +422,53 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     @Override
     protected void writeEntityToNBT(NBTTagCompound tag) {
+        if (unreadable != null) {
+            for (String key : unreadable.getKeySet()) {
+                if (!tag.hasKey(key)) tag.setTag(key, unreadable.getTag(key).copy());
+            }
+            return;
+        }
+        write(tag, true);
+        if (ledgerId != null) tag.setString("IVLedgerId", ledgerId);
+        tag.setInteger("IVGen", ledgerGen);
+        tag.setLong("IVAge", age);
+    }
+
+    /** Blocks (with chest contents), path and path tick: what the ledger keeps as a backup. */
+    public void writeStructureAndPath(NBTTagCompound tag) {
+        if (unreadable != null) {
+            for (String key : new String[]{"Structure", "Path", "PathTick", "Block", "Meta", "SizeX", "SizeZ"}) {
+                if (unreadable.hasKey(key)) tag.setTag(key, unreadable.getTag(key).copy());
+            }
+            return;
+        }
+        write(tag, true);
+    }
+
+    /**
+     * The ledger's rebuild of a structure lost in a crash: same id, the next generation, the age
+     * the ledger gives it, at the path tick it last saw. Null if the backup has no usable blocks.
+     */
+    @Nullable
+    public static EntityMovingPlatform fromBackup(World world, NBTTagCompound backup, UUID id, int gen, long age, long pathTick,
+                                                  String ledgerId) {
+        EntityMovingPlatform e = new EntityMovingPlatform(world);
+        e.readEntityFromNBT(backup);
+        if (e.path == null) return null;
+        e.setUniqueId(id);
+        e.ledgerId = ledgerId;
+        e.ledgerGen = gen;
+        e.age = age;
+        e.pathTick = pathTick;
+        Vec3 p = e.path.positionAt(pathTick);
+        e.setPosition(p.x, p.y, p.z);
+        e.snapRenderPositions();
+        return e;
+    }
+
+    private void write(NBTTagCompound tag, boolean withTiles) {
         if (path == null) return;
-        tag.setInteger("SizeX", sizeX);
-        tag.setInteger("SizeZ", sizeZ);
-        ResourceLocation id = deckState.getBlock().getRegistryName();
-        tag.setString("Block", id == null ? "minecraft:planks" : id.toString()); // by name, not numeric id
-        tag.setInteger("Meta", deckState.getBlock().getMetaFromState(deckState));
+        tag.setTag("Structure", structure.writeNBT(withTiles));
         NBTTagCompound p = new NBTTagCompound();
         p.setDouble("SX", path.start.x);
         p.setDouble("SY", path.start.y);
@@ -255,8 +485,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     @Override
     public void writeSpawnData(ByteBuf buf) {
+        // Blocks only, no chest contents. 32x32x32 is about 33 KB, far below the packet limit.
         NBTTagCompound tag = new NBTTagCompound();
-        writeEntityToNBT(tag);
+        write(tag, false);
         ByteBufUtils.writeTag(buf, tag);
     }
 

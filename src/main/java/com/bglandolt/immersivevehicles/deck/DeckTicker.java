@@ -34,6 +34,12 @@ import java.util.Set;
  * the client and cause rubberbanding. Other players and mobs arrive on the client from the server
  * as usual.</li>
  * </ul>
+ * Server only, before the move: players near the deck are checked against it (RiderSyncServer),
+ * and a deck whose next position is in an unloaded chunk waits. Both sides: a deck whose next
+ * step would hit terrain or another deck, or carry a rider into terrain, doesn't take it (the
+ * server turns it back; see EntityMovingPlatform#mayMove). Decks move one after another, so each
+ * checks against the others' latest positions.
+ *
  * Cost: nothing for worlds without decks; otherwise one entity query per deck per tick.
  */
 public final class DeckTicker {
@@ -48,6 +54,19 @@ public final class DeckTicker {
                 continue;
             }
             deck.updatedThisTick = false;
+            if (!world.isRemote) {
+                // Vanilla's movement packets for this tick are in, and the deck hasn't moved yet:
+                // the moment to check players against it (review item 2).
+                RiderSyncServer.checkPlayers(world, deck);
+            }
+            if (!deck.mayMove()) {
+                // Server: the next chunk isn't loaded (wait at the edge rather than move into it and
+                // be lost, review item 3), or terrain or another structure is in the way both ways
+                // (review item 4). Client: blocked until the server's turn-back arrives. Nothing
+                // moves, so nothing is carried.
+                if (!world.isRemote && world.getTotalWorldTime() % 20 == 0) deck.syncNow();
+                continue;
+            }
             Vec3 oldO = deck.advance();
             Vec3 newO = deck.getOrigin();
             carryAll(world, deck, oldO, newO, localPlayer);
@@ -78,6 +97,7 @@ public final class DeckTicker {
         }
         keepMomentumOnLeaving(world, deck, oldO, newO, now, localPlayer);
         deck.attached = now;
+        if (!world.isRemote) RiderSyncServer.send(world, deck, newO, now);
     }
 
     /**
@@ -119,6 +139,9 @@ public final class DeckTicker {
         CarrySolver.Result r = CarrySolver.solve(deck.getGeometry(), oldO, newO,
                 McBox.of(e.getEntityBoundingBox()), deck.attached.contains(id));
         if (r.moves()) apply(e, r);
+        // Rounding can leave it a hair inside a wall it was pressed against: take it back out.
+        Vec3 u = CarrySolver.unstick(deck.getGeometry(), newO, McBox.of(e.getEntityBoundingBox()), CarrySolver.UNSTICK_MAX);
+        if (u.x != 0 || u.y != 0 || u.z != 0) e.setPosition(e.posX + u.x, e.posY + u.y, e.posZ + u.z);
         if (r.attached()) {
             now.add(id);
             creditDeckDrop(e, oldO, newO);
@@ -159,7 +182,7 @@ public final class DeckTicker {
     private static void apply(Entity e, CarrySolver.Result r) {
         AxisAlignedBB target = e.getEntityBoundingBox().offset(r.dx, r.dy, r.dz);
         if (!e.world.collidesWithAnyBlock(target)) {
-            // Exact move: keeps the entity's position relative to the deck bit-for-bit.
+            // Moves with the deck; rounding is undone by unstick afterwards.
             e.setPosition(e.posX + r.dx, e.posY + r.dy, e.posZ + r.dz);
         } else {
             // World terrain in the way: let vanilla collision stop the entity against it.

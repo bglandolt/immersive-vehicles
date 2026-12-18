@@ -18,4 +18,9 @@ public class ClientProxy extends CommonProxy {
     public EntityPlayer getLocalPlayer() {
         return Minecraft.getMinecraft().player;
     }
+
+    @Override
+    public void onRiderSync(int deckId, int[] ids, float[] xyz) {
+        Minecraft.getMinecraft().addScheduledTask(() -> ClientRiderSync.receive(deckId, ids, xyz));
+    }
 }
