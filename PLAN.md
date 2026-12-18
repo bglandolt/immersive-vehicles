@@ -44,9 +44,9 @@ Each stage ends with something you can test in-game. Later stages may change as 
 | # | Stage | What you can do at the end | Main risk |
 |---|---|---|---|
 | 1 | **Walkable moving platform** (built, not yet compiled or tested in-game) | Two players and a guard walk, jump and fight on a 5x5 deck moving on a fixed route | First compile and in-game test on your PC |
-| 1b | Riders synced relative to the deck (only if 1 shows other players trailing behind) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
-| 2 | **Any block shape** | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
-| 3 | **Load a .rcst file** | `/…spawn <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
+| 1b | Riders synced relative to the deck (built Dec 18, not yet compiled) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
+| 2 | **Any block shape** (built Dec 18, not yet compiled; written fresh, no MovingWorld code) | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
+| 3 | **Load a .rcst file** (built Dec 18, not yet compiled; reader tested on 187 real .rcst files) | `/ivdeck load <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
 | 4 | **Turning (yaw)** | The structure turns while people stand on it. Riders turn with it, and the camera turns smoothly | Vanilla collision only knows boxes that are square to the world. Needs a design spike (see below) |
 | 5 | **Steering and sailing** | Use the captain's wheel block to steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
 | 6 | **Floating and rocking** | A boat sits at the waterline, bobs and rocks with waves, and people stay standing | Tilted floors don't exist in vanilla collision (see below) |
@@ -101,10 +101,12 @@ Still open for this stage (in the list below): whether the explosion breaks terr
 
 ## Decisions for you
 
-1. **Where .rcst files come from.** Options: a folder of ours under `config/`, Recurrent Complex's own structures folder when it's installed, or both.
-2. **Does Recurrent Complex need to be installed?** The plan says no: we read the file ourselves.
-3. **Random block swaps.** Should a .rcst's "transformers" (random block swaps) apply when it becomes a vehicle? The plan says no: the vehicle matches the saved blocks.
-4. **Size limit** for a vehicle, to protect TPS. Suggest starting at 32x32x32.
+Defaults picked on Dec 18 so building could start. Each is one setting, easy to change:
+
+1. **Where .rcst files come from.** Default: both. `config/immersivevehicles/structures` first, then `structures/active` and `structures/inactive` (where Recurrent Complex keeps its files; folder names not checked in-game yet). Setting: `structureFolders` in `config/immersivevehicles.cfg`.
+2. **Does Recurrent Complex need to be installed?** No: built that way, we read the file ourselves.
+3. **Random block swaps.** Not applied: the vehicle matches the saved blocks.
+4. **Size limit:** 32 blocks on each side. Setting: `maxStructureSize` (1 to 128).
 5. ~~Wave look~~: decided Dec 17. The boat sways on normal water, and visible waves are left to players' own shaders.
 6. **Crash explosions:** do they break terrain blocks, or only hurt and knock back? (What's left afterwards is decided: a wreck that can't be flown.)
-7. Still open from before: mod name, project licence, and the immersive-library dependency.
+7. Still open from before: mod name, project licence, and the immersive-library dependency. Defaults until then: working name "Immersive Vehicles (working name)" and mod id `immersivevehicles` (`ImmersiveVehicles.java`, `mcmod.info`, `build.gradle`), no licence file, no immersive-library dependency.

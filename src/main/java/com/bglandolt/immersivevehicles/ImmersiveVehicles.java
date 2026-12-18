@@ -23,7 +23,7 @@ import org.apache.logging.log4j.Logger;
 public class ImmersiveVehicles {
     public static final String MODID = "immersivevehicles";
     public static final String NAME = "Immersive Vehicles (working name)";
-    public static final String VERSION = "0.3.0-stage2";
+    public static final String VERSION = "0.4.0-stage3";
 
     public static final Logger LOG = LogManager.getLogger(MODID);
 

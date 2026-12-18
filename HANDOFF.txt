@@ -1,5 +1,5 @@
-HANDOFF: moving-structure engine (stages 1, 1b, 2)
-===================================================
+HANDOFF: moving-structure engine (stages 1, 1b, 2, 3)
+======================================================
 For the Claude on the user's PC. Written Dec 16, 2026, updated Dec 18, 2026.
 Stages are in PLAN.md. Each stage is its own git commit, so you can build and
 test one at a time (git log; git checkout <commit>).
@@ -7,7 +7,7 @@ test one at a time (git log; git checkout <commit>).
 0. WHAT IS AND ISN'T COMPILED
 -----------------------------
 - COMPILED AND TESTED HERE: everything under src/main/java/.../core/
-  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders, BlockGrid) and the
+  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders, BlockGrid, NbtReader, RcstReader) and the
   test classes under src/test. Compiled with javac --release 8, all JUnit
   tests pass (count in section 4).
   This code has no Minecraft imports.
@@ -60,6 +60,9 @@ any local Gradle: `gradle wrapper --gradle-version 4.9`.
   1.12.2 (plus Forge's isSideSolid). If one is missing, add it returning
   air / 0 / false.
 - IVConfig: @Config annotations; ConfigChangedEvent.OnConfigChangedEvent.
+- structure/RcstLoader (stage 3): CompressedStreamTools.read(DataInputStream),
+  Block.getBlockFromName. command/CommandLoad: MinecraftServer#getFile(String),
+  CommandBase.getListOfStringsMatchingLastWord(String[], Collection).
 - command/CommandDeck: CommandBase.parseBlockPos(sender, args, index,
   centerBlock) and getTabCompletionCoordinate(args, index, pos).
 
@@ -71,6 +74,8 @@ core/      pure maths, no Minecraft. Tested.
   DeckGeometry  the deck's block boxes in local coordinates
   RemoteRiders  stage 1b: other riders' deck-local positions, with a short lerp
   BlockGrid     stage 2: a structure's blocks as palette numbers in a 3D grid
+  NbtReader     stage 3: reads NBT without Minecraft
+  RcstReader    stage 3: reads Recurrent Complex .rcst files without RC
 deck/      Forge glue: collision event, per-tick carrying, registry of decks,
            RiderSyncServer (stage 1b)
 net/       stage 1b packets: MessageRiderSync (server to client),
@@ -78,7 +83,8 @@ net/       stage 1b packets: MessageRiderSync (server to client),
 entity/    EntityMovingPlatform: holds a BlockStructure, saves to NBT
 structure/ stage 2: BlockStructure (blocks, palette, chest data; capture from
            and place back into the world; collision shapes) and
-           StructureBlockAccess (the structure seen as a tiny world)
+           StructureBlockAccess (the structure seen as a tiny world),
+           RcstLoader (stage 3: .rcst file -> BlockStructure)
 IVConfig   config/immersivevehicles.cfg: maxStructureSize, structureFolders
 client/    renderer, client tick hook
 command/   /ivdeck
@@ -108,9 +114,20 @@ entity as the 5x5. It's drawn from two cached display lists, compiled once.
 /ivdeck assemble lifts blocks out of the world (chests keep their contents,
 stored on the server) and /ivdeck place puts them back as normal blocks.
 
+Stage 3, .rcst files: /ivdeck load <name> reads a Recurrent Complex
+structure file ourselves (Recurrent Complex need not be installed), turns it
+into a moving structure two blocks in front of you, bottom level with your
+feet. RC's marker blocks (reccomplex:*) are left out; blocks from mods that
+aren't installed are left out with a message; chests keep their contents.
+RC's random block swaps are not applied. The reader is tested here on all
+187 .rcst files that ship inside Recurrent Complex 1.12 (all read, shapes
+look right, e.g. mushroom caps on top).
+
 4. HEADLESS TESTS (already passing here)
 ----------------------------------------
-Run here on Dec 18: 21 tests, all passing (stage 2).
+Run here on Dec 18: 25 tests, all passing (stage 3). One of them reads real
+.rcst files only if the environment variable RCST_SAMPLES names a folder of
+them (it was run here on 187 Recurrent Complex files); otherwise it skips.
 
 DeckSimulationTest runs 5 simulated 0.6x1.8 bodies with vanilla-like gravity,
 jumping, friction and a Y-X-Z collision sweep on decks moving sideways, up,
@@ -176,6 +193,26 @@ Single player first, then a dedicated server with allow-flight=false:
   n.  Over the limit: a 33-block area. Pass: refused with a message.
       Change maxStructureSize in config/immersivevehicles.cfg to raise it.
 
+  STAGE 3 (.rcst), start here once i-n work:
+  o.  Make the folder config/immersivevehicles/structures in the game folder
+      (run/ in the dev setup) and put a .rcst file in it. Any file works:
+      one you saved with Recurrent Complex, or one from inside the RC jar
+      (assets/reccomplex/structures/active/...; RedMushroom1.rcst is small,
+      AbandonedWoodTower.rcst is 31x42x37, over the default limit).
+      Fly up into open air, face where you want it, then
+        /ivdeck load RedMushroom1 still
+      (tab completes the name). Pass: it appears in front of you with the
+      right shape and blocks, upright, and you can walk on it.
+  p.  /ivdeck load <a ship or house you built> 16 0.1 forward
+      Pass: same as i-k: it moves, you ride it, /ivdeck place puts it back
+      with chests full.
+  q.  A file over the limit is refused with its size. A file with blocks
+      from a mod you don't have loads without them, with a message naming
+      the missing blocks.
+  r.  With Recurrent Complex installed too, files in structures/active are
+      found by name. (Folder name not checked; if RC keeps them elsewhere,
+      add that folder to structureFolders in config/immersivevehicles.cfg.)
+
 Report what fails with the mode, speed and what you saw.
 
 6. KNOWN LIMITATIONS (expected, not bugs)
@@ -192,6 +229,9 @@ Report what fails with the mode, speed and what you saw.
   Blocks can't be placed on or broken from a moving structure yet; you can't
   open its chests while it moves. Water inside a build is left behind.
 - /ivdeck clear deletes structures with their blocks (it's a test command).
+- Stage 3: entities saved inside a .rcst (item frames, armour stands, mobs)
+  are not spawned. Spawned in front of you, a structure can overlap terrain
+  (it passes through terrain anyway).
 - The server trusts the client about player collision with decks.
 - No step sounds on the deck. Ridden horses/boats on a deck aren't handled.
   Arrows aren't carried. No rotation yet.

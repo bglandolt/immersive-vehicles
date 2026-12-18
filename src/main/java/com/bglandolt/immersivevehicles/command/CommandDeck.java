@@ -39,6 +39,8 @@ import java.util.List;
  *     puts the nearest structure back into the world as normal blocks, at the nearest whole block.
  * /ivdeck clear
  *     removes every moving structure in your world (its blocks are lost).
+ * /ivdeck load &lt;name&gt; [distance] [speed] [forward|up|still]
+ *     loads a Recurrent Complex .rcst file as a moving structure in front of you (stage 3).
  * </pre>
  * "forward" is the way you face; "up" is an elevator; "still" stays where it is.
  */
@@ -53,7 +55,8 @@ public class CommandDeck extends CommandBase {
     @Override
     public String getUsage(ICommandSender sender) {
         return "/ivdeck spawn [distance] [speed] [forward|up|still]  |  /ivdeck assemble <x1 y1 z1> <x2 y2 z2> "
-                + "[distance] [speed] [forward|up|still]  |  /ivdeck place  |  /ivdeck clear";
+                + "[distance] [speed] [forward|up|still]  |  /ivdeck load <name> [distance] [speed] [forward|up|still]  |  "
+                + "/ivdeck place  |  /ivdeck clear";
     }
 
     @Override
@@ -69,6 +72,7 @@ public class CommandDeck extends CommandBase {
             case "assemble": assemble(sender, args); break;
             case "place": place(sender); break;
             case "clear": clear(sender); break;
+            case "load": CommandLoad.execute(server, sender, args); break;
             default: throw new WrongUsageException(getUsage(sender));
         }
     }
@@ -213,13 +217,14 @@ public class CommandDeck extends CommandBase {
     @Override
     public List<String> getTabCompletions(MinecraftServer server, ICommandSender sender, String[] args,
                                           @Nullable BlockPos targetPos) {
-        if (args.length == 1) return getListOfStringsMatchingLastWord(args, "spawn", "assemble", "place", "clear");
+        if (args.length == 1) return getListOfStringsMatchingLastWord(args, "spawn", "assemble", "place", "clear", "load");
         if ("assemble".equals(args[0]) && args.length >= 2 && args.length <= 7) {
             return getTabCompletionCoordinate(args, args.length <= 4 ? 1 : 4, targetPos);
         }
         if (("spawn".equals(args[0]) && args.length == 4) || ("assemble".equals(args[0]) && args.length == 10)) {
             return getListOfStringsMatchingLastWord(args, "forward", "up", "still");
         }
+        if ("load".equals(args[0])) return CommandLoad.tabComplete(server, args);
         return Collections.emptyList();
     }
 }
