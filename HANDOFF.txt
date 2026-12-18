@@ -1,8 +1,12 @@
-HANDOFF: moving-structure engine (stages 1, 1b, 2, 3, review items 2 and 3)
+HANDOFF: moving-structure engine (stages 1, 1b, 2, 3, review items 2, 3, 4)
 ============================================================================
 For the Claude on the user's PC. Written Dec 16, 2026, updated Dec 18, 2026.
-Latest commit: review items 2 (server checks riders, no longer trusts the
-client) and 3 (crash-safe ledger: no lost or duplicated blocks or chests).
+Latest commits: review items 2 (server checks riders, no longer trusts the
+client), 3 (crash-safe ledger v2: no lost or duplicated blocks or chests,
+with fixes from two integration reviews) and 4, first version (structures
+stop at terrain and at each other, and turn back). PR #1 merge checklist,
+item by item, is in section 7: what the headless tests prove and what only
+your compile and in-game tests can.
 Stages are in PLAN.md. Each stage is its own git commit, so you can build and
 test one at a time (git log; git checkout <commit>).
 
@@ -10,7 +14,7 @@ test one at a time (git log; git checkout <commit>).
 -----------------------------
 - COMPILED AND TESTED HERE: everything under src/main/java/.../core/
   (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders, BlockGrid, NbtReader, RcstReader,
-  PlayerDeckCheck, LedgerRules) and the
+  PlayerDeckCheck, RiderCheck, LedgerRules, LedgerDriver, TerrainCollision) and the
   test classes under src/test. Compiled with javac --release 8, all JUnit
   tests pass (count in section 4).
   This code has no Minecraft imports.
@@ -81,6 +85,13 @@ any local Gradle: `gradle wrapper --gradle-version 4.9`.
   WorldEvent.Save / WorldEvent.Unload; block properties BlockDoor.HALF,
   BlockBed.PART, BlockHorizontal.FACING, BlockDoublePlant.HALF,
   BlockPistonBase.EXTENDED, BlockDirectional.FACING, class BlockPistonMoving.
+- Review item 4: deck/McTerrain uses ChunkProvider#getLoadedChunk (never
+  loads), Chunk#isEmpty, ChunkPos.asLong, World#getHeight and
+  IBlockState#addCollisionBoxToList(World, BlockPos, AxisAlignedBB, List,
+  Entity null, false). Some mod blocks may not like a null entity there.
+- Item 3 v2: StructureLedger.saveChunksNow uses chunkLoader.saveChunk and
+  chunkLoader.flush() (AnvilChunkLoader#flush writes every pending chunk
+  before it returns; the ledger relies on that).
 
 3. LAYOUT
 ---------
@@ -93,9 +104,14 @@ core/      pure maths, no Minecraft. Tested.
   NbtReader     stage 3: reads NBT without Minecraft
   RcstReader    stage 3: reads Recurrent Complex .rcst files without RC
   PlayerDeckCheck  review item 2: is a player inside or through a deck block
+  RiderCheck    review item 2: pairs a player's reports with vanilla's positions
   LedgerRules   review item 3: keep, remove or rebuild a structure after a crash
+  LedgerDriver  review item 3: the order of steps for every command and repair
+  TerrainCollision  review item 4: may the next step go (terrain, riders,
+                other structures), and the turn-back / wait rule
 deck/      Forge glue: collision event, per-tick carrying, registry of decks,
-           RiderSyncServer (stage 1b)
+           RiderSyncServer (stage 1b, item 2), McTerrain (item 4: reads
+           loaded chunks only)
 net/       stage 1b packets: MessageRiderSync (server to client),
            MessageOwnRider (client to server)
 entity/    EntityMovingPlatform: holds a BlockStructure, saves to NBT
@@ -180,9 +196,48 @@ structure's data instead of deleting it; structures can't change dimension.
 Cost: nothing per tick; one pass over the ledger every 100 ticks; a small
 file write per command and per autosave.
 
+Item 3, version 2 (after the first integration review): core/LedgerDriver
+holds the order of steps for every command and repair, and both the game
+(StructureLedger) and the crash test run that same code. The ledger and the
+backup are written and fsynced before the world changes; if either write
+fails, the command stops with nothing changed. Repairs are written to the
+ledger before they act, so a crash during recovery (again and again) is just
+another restart. A damaged ledger file is set aside and every structure found
+is taken in; none is removed.
+
+Fixes from the second integration review (of 80efeb4):
+- A block whose own code throws partway through /ivdeck place no longer
+  loses blocks: everything set so far is taken back out and the structure
+  keeps moving with all its items. If taking it back out throws too, the
+  structure becomes blocks and the repair finishes the place from the backup.
+- Right after a command, its chunks are written to disk and the ledger stops
+  guarding that area at once. Before, for about a minute (two autosaves), a
+  crash made the repair undo what players had done since: a chest they
+  emptied and broke came back full, a chest they placed at the old spot was
+  taken out with its items.
+- Found while reading the code: a refused assemble (entity couldn't spawn)
+  dropped nearby put-back structures from the ledger; they are now put back.
+  A structure taken in without a backup (the write failed) now retries the
+  backup every 5 seconds instead of never.
+
+Review item 4, first version, terrain and structure collision: before each
+step (both sides, in DeckTicker) the structure checks that its next position
+doesn't newly overlap a terrain block, another moving structure, or carry a
+rider (a mob or player standing on it) into terrain or another structure.
+Going down never counts against a rider (they just stay on the floor). On
+the server a blocked structure turns back at once (same place, other
+direction: PingPongPath.reverseTick) and syncs clients; blocked both ways it
+waits and tries again once a second. On the client it only waits for the
+server's turn-back, so the local player isn't pushed into a wall. Something
+the structure already overlaps (spawned into a block) never stops it. Chunks
+are never loaded: an unloaded chunk in the way holds it on the server and is
+ignored on the client. Cost: nothing while pausing; when moving, only the
+front boxes are tested (for a ship going forward, its bow and edges), each
+against the 1-8 block cells it touches. Rotation is not done yet.
+
 4. HEADLESS TESTS (already passing here)
 ----------------------------------------
-Run here on Dec 18: 42 tests, all passing (review items 2 and 3). One of them reads real
+Run here on Dec 18: 66 tests, all passing (review items 2, 3 and 4). One of them reads real
 .rcst files only if the environment variable RCST_SAMPLES names a folder of
 them (it was run here on 187 Recurrent Complex files); otherwise it skips.
 
@@ -199,16 +254,38 @@ and a low roof for 30,000+ ticks with vanilla-style movement: never corrected.
 Walking into the wall, through it in one tick, through the pane, sinking
 into or falling through the floor: all caught and put back somewhere free.
 
-LedgerRulesTest (item 3): random assemble / move / place / clear histories,
-with chunks and autosaves written at random moments, then a crash at every
-point and every mix of what reached disk, reloaded in random order. Each must
-end with exactly one copy of the structure (as blocks or as an entity), or
-none if it was cleared.
+RiderSimTest (item 2): 5 clients with pings of 0 to 10 ticks and jitter,
+walking, jumping, knocked back, walking off edges, on decks at 4 speeds in
+every direction; mobs carried by the server. Honest riders are never
+corrected; walking through walls or floors is corrected at any ping; every
+client sees the others where they are, within their own movement over one
+round trip.
+
+CrashRecoveryTest (item 3): 7 scenarios (assemble+place, blocked place, load
++place, assemble+clear, place where assembled, a block that throws partway
+through a place, and one whose undo throws too). Each runs with a crash at
+every single step, then up to 4 recovery sessions that may crash again,
+with every mix of which chunk saves reached disk (12,579 runs). Also 12
+crashed recoveries in a row, every disk write failing in turn (with and
+without a crash after), a damaged ledger file, players acting right after a
+command and then a crash (each case has a control that shows the old code
+failing it), and a chest screen clicked in the same tick as the assemble.
+Each must end with exactly one copy and exactly its items.
+
+TerrainCollisionTest (item 4): a wall ahead turns the structure back and it
+never goes in (2,000 ticks); shut in both ways it waits, retries once a
+second, and goes once a way clears; an unloaded chunk holds it on the
+server, is skipped on the client, and is never read; a rider isn't lifted
+into a low ceiling or pushed into a wall the floor passes under; a rider
+half on the ground doesn't stop it going down; slabs and fence tops count;
+two structures on crossing paths never overlap (40 random runs of 3,000
+ticks); and testing only the front boxes gives exactly the answer of
+testing every box (3,000 random shapes, part blocks and terrain).
 
 5. IN-GAME TEST PLAN (the real acceptance test)
 -----------------------------------------------
-Setup: creative or op. Fly a few blocks up into open air first, because the
-deck ignores terrain and will pass through blocks.
+Setup: creative or op. Fly a few blocks up into open air first: decks now
+stop at terrain (item 4), but tests a-h assume nothing is in the way.
 
   /ivdeck spawn                    5x5 deck under you, moves 16 blocks the way
                                    you face at 0.1 blocks/tick, pauses, returns
@@ -319,6 +396,31 @@ Single player first, then a dedicated server with allow-flight=false:
       <world>/data/immersivevehicles/removed/, and it does NOT come back
       after a restart.
 
+  ab. Place throwing an error: hard to cause on purpose; if any modded block
+      logs "threw while being put back", check the structure is still moving
+      with its chest full and nothing was left at the place.
+  ac. Crash right after a command, then act: /ivdeck place, empty the chest
+      into your inventory, break it, /save-all, kill the process. Reload.
+      Pass: the chest stays gone, your items are not doubled. Same with
+      assemble, then place your own chest with items where the structure's
+      chest was, /save-all, kill: your chest is still there, full.
+
+  REVIEW ITEM 4 (terrain and structure collision), single player first:
+  ad. /ivdeck spawn 16 0.2 facing a hill or wall within 16 blocks.
+      Pass: it stops just short of the wall and goes back; never enters it.
+      Repeat with stairs, slabs, fences and a glass pane as the obstacle.
+  ae. Elevator under a low ceiling (/ivdeck spawn 8 0.1 up with a block
+      3 above the deck floor), stand under the block. Pass: it turns back
+      before your head reaches the block; step aside and it rises further.
+  af. Two decks on crossing paths (spawn one, walk 20 blocks, spawn another
+      facing back). Pass: they meet, stop short and both turn back.
+  ag. Build walls both sides of a deck tight to its path. Pass: it waits,
+      no jitter on the client, and moves on within a second once you break
+      one wall.
+  ah. Ping (as test s) while a deck turns back at a wall. Pass: the deck
+      turns without a visible jump for riders on other clients.
+  ai. 10 decks moving near terrain: TPS as test h.
+
 Report what fails with the mode, speed and what you saw.
 
 6. KNOWN LIMITATIONS (expected, not bugs)
@@ -326,9 +428,14 @@ Report what fails with the mode, speed and what you saw.
 - Stage 1b: another player standing still on a moving deck may still swing
   their legs as if walking (vanilla animates legs from world movement).
   Cosmetic. Items on the deck still use vanilla sync.
-- Nothing stops the deck crushing you against a ceiling, and moving up into
-  you from below only works for things already standing on it.
-- The deck passes through terrain.
+- Moving up into you from below only works for things already standing on
+  it; a deck can still push a player who is NOT riding it (standing beside
+  it) against a wall: only riders and terrain are checked.
+- Item 4 is a first version: no rotation; a structure turns back or waits,
+  it doesn't push, break, steer around or slide along what it hits; the
+  client waits for the server's turn-back (a short pause, then the turn).
+  Players walking into a still or moving structure use the existing
+  collision (stage 1).
 - Stage 2: chests, signs, banners, skulls and other blocks drawn by a tile
   entity renderer are invisible while moving (still solid, and come back on
   /ivdeck place). Inside a structure everything is lit as full daylight.
@@ -339,17 +446,58 @@ Report what fails with the mode, speed and what you saw.
 - Item 3 limits: the ledger sees one dimension at a time and structures
   can't change dimension. A crash within the same second as an assemble
   or place is covered by the rules, but only tested headless (test w).
-  The removed/ folder is never cleaned up.
+  The removed/ folder is never cleaned up. Chunks written right after a
+  command are not fsynced (Minecraft never fsyncs chunks): a power cut, not
+  a game crash, in the next seconds can still bring back what the ledger has
+  stopped guarding. A damaged ledger file combined with a crash can still
+  copy or lose a structure: nothing on disk says which copy is right.
+  Vanilla's own crash rule still holds: a chest and a player's inventory
+  saved at different moments can disagree after a crash, as in vanilla.
 - Item 2 limits: a correction is a teleport, so a cheating or badly lagging
   player sees a snap back. Mobs and items are carried by the server and
-  were never trusted to clients.
+  were never trusted to clients. Other players are seen as of their last
+  report, about one round trip behind.
 - Stage 3: entities saved inside a .rcst (item frames, armour stands, mobs)
   are not spawned. Spawned in front of you, a structure can overlap terrain
   (it passes through terrain anyway).
 - No step sounds on the deck. Ridden horses/boats on a deck aren't handled.
   Arrows aren't carried. No rotation yet.
 
-7. RULES FOR WHOEVER CONTINUES
+7. PR #1 MERGE CHECKLIST: HEADLESS TESTS vs YOUR PC
+---------------------------------------------------
+Proven here = by the headless tests in section 4, on the pure core code that
+the game calls. Needs your PC = the Minecraft side is not compiled here, so
+nothing shows the game actually calls that code the way the tests do.
+
+a) Server-authoritative rider movement, no rubber-banding, no falling through
+   Proven here: the server's check (RiderCheck, PlayerDeckCheck) never
+   corrects honest players at 0-10 ticks of ping with jitter, jumps,
+   knockback, walking off edges; catches walking through walls and floors.
+   Needs your PC: compile; tests a-e, j, s-u on a dedicated server.
+b) No block or inventory duplication in assemble, place, crashes, failed saves
+   Proven here: every crash point of 7 scenarios, repeated crashed recoveries,
+   every failed disk write, a block throwing mid-place, players acting right
+   after a command, a chest clicked in the same tick (CrashRecoveryTest).
+   Needs your PC: compile; tests v, w, ab, ac; that Minecraft's chunk writer
+   behaves as the test models it (saveChunk + flush writes before returning).
+c) Recovery after restarts and chunk unloading
+   Proven here: restarts and random chunk load/unload in every crash run;
+   repairs wait for loaded chunks and never load one.
+   Needs your PC: tests g, l, w, x.
+d) Obstructed place
+   Proven here: blocked places undo and keep the vehicle (scenario 2, and the
+   throwing-block scenarios).
+   Needs your PC: tests y, z, ab.
+e) Several riders, NPCs included, in sync
+   Proven here: 5 clients with different pings plus mobs (RiderSimTest).
+   Needs your PC: tests d, e, s with two clients.
+f) Collision with terrain and other vehicles (first version)
+   Proven here: TerrainCollisionTest (walls, ceilings, riders, part blocks,
+   unloaded chunks never read, two structures never overlap).
+   Needs your PC: compile; tests ad-ai. McTerrain's block reading
+   (addCollisionBoxToList with a null entity) is untested anywhere.
+
+8. RULES FOR WHOEVER CONTINUES
 ------------------------------
 - Don't change TQR's code. TQR integration is optional and separate, later.
 - Don't add a dependency on immersive-library unless the user says so.

@@ -2,7 +2,9 @@ package com.bglandolt.immersivevehicles.core;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The solid shape of a moving structure, as boxes in deck-local space (origin = the structure's
@@ -98,6 +100,55 @@ public final class DeckGeometry {
             if (local.overlapsXZ(e)) out.add(local.offset(origin.x, origin.y, origin.z));
         });
         return out;
+    }
+
+    /** Indexes of the boxes on the leading side for a move direction, per sign combination; built on first use. */
+    private final int[][] leadingCache = new int[27][];
+
+    /**
+     * The boxes that can be the first part of the structure to touch something when it moves in
+     * the direction with signs (sx, sy, sz), each -1, 0 or 1: every box that isn't a whole block,
+     * and every whole block with an open neighbour cell on that side (diagonals included). Whole
+     * blocks buried behind other whole blocks can't touch anything new before the ones in front
+     * of them do, so a collision check can skip them. For a ship moving forward that is its bow
+     * and the edges, not the whole hull.
+     */
+    public int[] leadingBoxes(int sx, int sy, int sz) {
+        int key = (Integer.signum(sx) + 1) * 9 + (Integer.signum(sy) + 1) * 3 + (Integer.signum(sz) + 1);
+        int[] cached = leadingCache[key];
+        if (cached != null) return cached;
+        Set<Long> full = new HashSet<>();
+        for (Box b : localBoxes) if (isWholeBlock(b)) full.add(cellKey(floor(b.minX), floor(b.minY), floor(b.minZ)));
+        int[] ax = Integer.signum(sx) == 0 ? new int[]{0} : new int[]{0, Integer.signum(sx)};
+        int[] ay = Integer.signum(sy) == 0 ? new int[]{0} : new int[]{0, Integer.signum(sy)};
+        int[] az = Integer.signum(sz) == 0 ? new int[]{0} : new int[]{0, Integer.signum(sz)};
+        int[] tmp = new int[localBoxes.size()];
+        int n = 0;
+        for (int i = 0; i < localBoxes.size(); i++) {
+            Box b = localBoxes.get(i);
+            boolean lead = !isWholeBlock(b);
+            if (!lead) {
+                int cx = floor(b.minX), cy = floor(b.minY), cz = floor(b.minZ);
+                outer:
+                for (int x : ax) for (int y : ay) for (int z : az) {
+                    if (x == 0 && y == 0 && z == 0) continue;
+                    if (!full.contains(cellKey(cx + x, cy + y, cz + z))) { lead = true; break outer; }
+                }
+            }
+            if (lead) tmp[n++] = i;
+        }
+        int[] out = java.util.Arrays.copyOf(tmp, n);
+        leadingCache[key] = out;
+        return out;
+    }
+
+    private static boolean isWholeBlock(Box b) {
+        return b.minX == Math.floor(b.minX) && b.minY == Math.floor(b.minY) && b.minZ == Math.floor(b.minZ)
+                && b.maxX == b.minX + 1 && b.maxY == b.minY + 1 && b.maxZ == b.minZ + 1;
+    }
+
+    private static long cellKey(int x, int y, int z) {
+        return ((long) (x & 0x1FFFFF) << 42) | ((long) (y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
     }
 
     private interface BoxVisitor { void visit(int index, Box local); }

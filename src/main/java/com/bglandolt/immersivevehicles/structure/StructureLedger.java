@@ -79,6 +79,8 @@ public final class StructureLedger implements LedgerDriver.Host {
         /** Not saved. The backup's blocks, read when first needed. */
         @Nullable BlockStructure cachedStructure;
         boolean cacheTried, rebuildFailedLogged;
+        /** Not saved. False while a taken-in structure has no backup on disk yet (its write failed). */
+        boolean backupOnDisk = true;
         @Nullable BlockStructure.PlaceResult lastPlace;
 
         Entry(UUID id, LedgerRules.Entry rules) {
@@ -133,13 +135,26 @@ public final class StructureLedger implements LedgerDriver.Host {
             }
         }
         Entry e = newEntry(deck, source);
+        boolean ok;
         try {
-            return LedgerDriver.assemble(this, e.rules);
+            ok = LedgerDriver.assemble(this, e.rules);
         } catch (RuntimeException ex) {
             for (Entry o : dropped) entries.put(o.id, o); // the file still has them
             ImmersiveVehicles.LOG.error("Assembling failed before the world was changed", ex);
             return false;
         }
+        if (!ok && !dropped.isEmpty()) {
+            // Nothing was taken, so those put-back structures still own their blocks. The driver
+            // already wrote the ledger without them: put them back in it, or a crash repair for
+            // them (a half-saved put-back) would never run and their leftover-block guard is gone.
+            for (Entry o : dropped) entries.put(o.id, o);
+            try {
+                saveLedger();
+            } catch (RuntimeException ex) {
+                ImmersiveVehicles.LOG.error("Could not write the ledger back after a refused assemble; the next autosave tries again", ex);
+            }
+        }
+        return ok;
     }
 
     /** /ivdeck spawn and /ivdeck load: a new structure with no blocks in the world. */
@@ -215,9 +230,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         deck.setLedgerId(ledgerId);
         noteAt(e, deck);
         entries.put(e.id, e);
-        NBTTagCompound tag = new NBTTagCompound();
-        deck.writeStructureAndPath(tag);
-        writeAtomically(backupFile(e.id), tag);
+        writeAdoptedBackup(e, deck);
         try {
             saveLedger();
         } catch (RuntimeException ex) {
@@ -263,7 +276,20 @@ public final class StructureLedger implements LedgerDriver.Host {
     /** Every server tick of a verified structure: one map lookup. */
     public void seen(EntityMovingPlatform deck) {
         Entry e = entries.get(deck.getUniqueID());
-        if (e != null) LedgerRules.seen(e.rules, deck.getAge());
+        if (e == null) return;
+        LedgerRules.seen(e.rules, deck.getAge());
+        // Without a backup a crash that lost the entity couldn't rebuild it: keep trying.
+        if (!e.backupOnDisk && deck.getAge() % 100 == 0) writeAdoptedBackup(e, deck);
+    }
+
+    private void writeAdoptedBackup(Entry e, EntityMovingPlatform deck) {
+        NBTTagCompound tag = new NBTTagCompound();
+        deck.writeStructureAndPath(tag);
+        boolean was = e.backupOnDisk;
+        e.backupOnDisk = writeAtomically(backupFile(e.id), tag);
+        if (!e.backupOnDisk && was) {
+            ImmersiveVehicles.LOG.error("Could not write the backup of moving structure {}; trying again every 5 seconds", e.id);
+        }
     }
 
     /**
@@ -424,7 +450,9 @@ public final class StructureLedger implements LedgerDriver.Host {
         EntityMovingPlatform d = live(e);
         BlockStructure s = d != null ? d.getStructure() : structureOf(e);
         if (s == null || e.placedOrigin == null) return false;
-        e.lastPlace = s.placeInWorld(world, e.placedOrigin);
+        // Made before the first block, so an undo still knows what was set if a block throws.
+        e.lastPlace = new BlockStructure.PlaceResult();
+        s.placeInWorld(world, e.placedOrigin, e.lastPlace);
         return e.lastPlace.ok();
     }
 
@@ -432,8 +460,11 @@ public final class StructureLedger implements LedgerDriver.Host {
     public void undoPlace(LedgerRules.Entry r) {
         Entry e = of(r);
         BlockStructure s = structureOf(e);
-        if (s != null && e.lastPlace != null) s.undoPlace(world, e.lastPlace);
-        closeStaleContainers(world);
+        try {
+            if (s != null && e.lastPlace != null) s.undoPlace(world, e.lastPlace);
+        } finally {
+            closeStaleContainers(world);
+        }
     }
 
     @Override
@@ -474,7 +505,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     }
 
     @Override
-    public void flush(LedgerRules.Entry r, Area a) {
+    public boolean flush(LedgerRules.Entry r, Area a) {
         Entry e = of(r);
         Set<Long> keys = new LinkedHashSet<>();
         if (a == Area.ENTITY) {
@@ -486,10 +517,10 @@ public final class StructureLedger implements LedgerDriver.Host {
         } else {
             BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
             BlockStructure s = structureOf(e);
-            if (origin == null || s == null) return;
+            if (origin == null || s == null) return false;
             keys.addAll(chunksOf(origin, s));
         }
-        saveChunksNow(keys);
+        return saveChunksNow(keys);
     }
 
     @Override
@@ -530,22 +561,35 @@ public final class StructureLedger implements LedgerDriver.Host {
     /**
      * Saves these chunks (the loaded ones) and waits until the chunk writer has written them, so
      * the change can't be lost with the next crash. Runs only after a command, not every tick.
+     * True only if every one of them was loaded and written.
      */
-    private void saveChunksNow(Set<Long> keys) {
+    private boolean saveChunksNow(Set<Long> keys) {
         ChunkProviderServer p = world.getChunkProvider();
-        boolean any = false;
+        boolean any = false, all = true;
         for (long k : keys) {
             Chunk c = p.getLoadedChunk((int) (k >> 32), (int) k);
-            if (c == null) continue;
+            if (c == null) {
+                all = false;
+                continue;
+            }
             try {
                 c.setLastSaveTime(world.getTotalWorldTime());
                 p.chunkLoader.saveChunk(world, c);
                 any = true;
             } catch (Exception ex) {
                 ImmersiveVehicles.LOG.error("Could not save chunk {} {} right away; the next autosave will.", c.x, c.z, ex);
+                all = false;
             }
         }
-        if (any) p.chunkLoader.flush();
+        if (any) {
+            try {
+                p.chunkLoader.flush();
+            } catch (RuntimeException ex) {
+                ImmersiveVehicles.LOG.error("Could not write chunks right away; the next autosave will.", ex);
+                return false;
+            }
+        }
+        return all;
     }
 
     /**

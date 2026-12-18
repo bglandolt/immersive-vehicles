@@ -272,6 +272,16 @@ public final class BlockStructure {
      */
     public PlaceResult placeInWorld(World world, BlockPos origin) {
         PlaceResult r = new PlaceResult();
+        placeInWorld(world, origin, r);
+        return r;
+    }
+
+    /**
+     * As {@link #placeInWorld(World, BlockPos)}, filling {@code r} as it goes. A block or tile
+     * entity whose own code throws counts as failed (so the caller takes everything back out),
+     * and the place carries on recording, so {@code r} always lists every position it changed.
+     */
+    public void placeInWorld(World world, BlockPos origin, PlaceResult r) {
         for (int y = 0; y < grid.sizeY; y++) { // bottom up, so supports exist before what hangs on them
             for (int z = 0; z < grid.sizeZ; z++) {
                 for (int x = 0; x < grid.sizeX; x++) {
@@ -279,12 +289,18 @@ public final class BlockStructure {
                     BlockPos p = origin.add(x, y, z);
                     IBlockState want = getState(x, y, z);
                     IBlockState before = world.getBlockState(p);
-                    world.setBlockState(p, want, QUIET);
+                    try {
+                        world.setBlockState(p, want, QUIET);
+                    } catch (RuntimeException ex) {
+                        ImmersiveVehicles.LOG.error("Block {} at {} threw while being put back", want, p, ex);
+                        r.failedBlocks++;
+                    } finally {
+                        // Anything we changed is ours to take back out, even a block that turned
+                        // itself into another one as it was added (concrete powder next to water).
+                        // Leaving that behind after a failed place would copy the block.
+                        if (world.getBlockState(p) != before) r.placed.add(p);
+                    }
                     IBlockState after = world.getBlockState(p);
-                    // Anything we changed is ours to take back out, even a block that turned
-                    // itself into another one as it was added (concrete powder next to water).
-                    // Leaving that behind after a failed place would copy the block.
-                    if (after != before) r.placed.add(p);
                     if (after.getBlock() != want.getBlock()) {
                         r.failedBlocks++;
                         continue;
@@ -292,14 +308,20 @@ public final class BlockStructure {
                     NBTTagCompound tag = tiles.get(grid.index(x, y, z));
                     if (tag != null) {
                         TileEntity te = world.getTileEntity(p);
-                        if (te != null) {
+                        if (te == null) {
+                            r.failedTiles++;
+                            continue;
+                        }
+                        try {
                             NBTTagCompound copy = tag.copy();
                             copy.setInteger("x", p.getX());
                             copy.setInteger("y", p.getY());
                             copy.setInteger("z", p.getZ());
                             te.readFromNBT(copy);
                             te.markDirty();
-                        } else {
+                        } catch (RuntimeException ex) {
+                            // Half-read contents: not a copy we can keep. Everything goes back out.
+                            ImmersiveVehicles.LOG.error("Tile entity at {} threw while its data was put back", p, ex);
                             r.failedTiles++;
                         }
                     }
@@ -307,18 +329,40 @@ public final class BlockStructure {
             }
         }
         if (r.ok()) {
-            // Exact states (a block may have turned itself when added), then let neighbours react once.
-            for (BlockPos p : r.placed) if (exactState(world, p, origin)) r.adjusted++;
-            for (BlockPos p : r.placed) world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);
+            // Every block is in with its data: from here an error in a block's own code is only
+            // logged, since taking the whole structure back out for it would be worse.
+            for (BlockPos p : r.placed) {
+                try {
+                    if (exactState(world, p, origin)) r.adjusted++;
+                } catch (RuntimeException ex) {
+                    ImmersiveVehicles.LOG.error("Block at {} threw while its exact state was set", p, ex);
+                }
+            }
+            for (BlockPos p : r.placed) {
+                try {
+                    world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);
+                } catch (RuntimeException ex) {
+                    ImmersiveVehicles.LOG.error("Block at {} threw while telling its neighbours", p, ex);
+                }
+            }
         }
-        return r;
     }
 
-    /** Takes back out what a failed {@link #placeInWorld} put in, quietly, chest contents included. */
+    /**
+     * Takes back out what a failed {@link #placeInWorld} put in, quietly, chest contents included.
+     * Tries every position even if one throws, then throws if any did.
+     */
     public void undoPlace(World world, PlaceResult r) {
+        RuntimeException first = null;
         for (int i = r.placed.size() - 1; i >= 0; i--) {
-            removeQuietly(world, r.placed.get(i));
+            try {
+                removeQuietly(world, r.placed.get(i));
+            } catch (RuntimeException ex) {
+                if (first == null) first = ex;
+                else first.addSuppressed(ex);
+            }
         }
+        if (first != null) throw first;
     }
 
     /**
@@ -418,13 +462,20 @@ public final class BlockStructure {
         NBTTagCompound tag = tiles.get(grid.index(x, y, z));
         if (tag != null) {
             TileEntity te = world.getTileEntity(p);
-            if (te == null) return false;
-            NBTTagCompound copy = tag.copy();
-            copy.setInteger("x", p.getX());
-            copy.setInteger("y", p.getY());
-            copy.setInteger("z", p.getZ());
-            te.readFromNBT(copy);
-            te.markDirty();
+            try {
+                if (te == null) throw new IllegalStateException("no tile entity");
+                NBTTagCompound copy = tag.copy();
+                copy.setInteger("x", p.getX());
+                copy.setInteger("y", p.getY());
+                copy.setInteger("z", p.getZ());
+                te.readFromNBT(copy);
+                te.markDirty();
+            } catch (RuntimeException ex) {
+                // A chest without its contents would pass every later check: take it back out.
+                ImmersiveVehicles.LOG.error("Tile entity at {} could not take its data back", p, ex);
+                removeQuietly(world, p);
+                return false;
+            }
         }
         return true;
     }

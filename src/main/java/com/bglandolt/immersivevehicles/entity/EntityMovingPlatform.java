@@ -2,16 +2,20 @@ package com.bglandolt.immersivevehicles.entity;
 
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
 import com.bglandolt.immersivevehicles.deck.McBox;
+import com.bglandolt.immersivevehicles.deck.McTerrain;
 import com.bglandolt.immersivevehicles.deck.RiderSyncServer;
 import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import com.bglandolt.immersivevehicles.structure.StructureLedger;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.network.datasync.DataParameter;
@@ -28,7 +32,9 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -151,6 +157,49 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         int cx = MathHelper.floor(next.x) >> 4, cz = MathHelper.floor(next.z) >> 4;
         if (cx == MathHelper.floor(posX) >> 4 && cz == MathHelper.floor(posZ) >> 4) return true;
         return world.getChunkProvider().getLoadedChunk(cx, cz) != null;
+    }
+
+    /** Server: turns back when blocked, waits when blocked both ways (review item 4). */
+    private final TerrainCollision.Gate gate = new TerrainCollision.Gate();
+
+    /**
+     * Whether the structure may take its next step this tick. Server: the next chunk must be
+     * loaded, and the step must not run it (or a rider it carries) into terrain or another
+     * structure; if it would, it turns back, or waits when blocked both ways. Client: only waits
+     * while blocked, so a rider isn't pushed into a wall before the server's turn-back arrives;
+     * the server decides and syncs.
+     */
+    public boolean mayMove() {
+        if (path == null) return true;
+        if (world.isRemote) return checkMove(false) != TerrainCollision.Result.BLOCKED;
+        if (!canAdvance()) return false;
+        return gate.step(() -> checkMove(true), this::reverse);
+    }
+
+    /** The collision check for the step from where the structure is to its next path tick. */
+    private TerrainCollision.Result checkMove(boolean server) {
+        Vec3 from = getOrigin();
+        Vec3 to = path.positionAt(pathTick + 1);
+        if (from.x == to.x && from.y == to.y && from.z == to.z) return TerrainCollision.Result.CLEAR;
+        List<Box> riders = new ArrayList<>();
+        for (Integer id : attached) {
+            Entity e = world.getEntityByID(id);
+            if (e instanceof EntityLivingBase && !e.isDead && !e.noClip && !e.isRiding()) riders.add(McBox.of(e.getEntityBoundingBox()));
+        }
+        List<TerrainCollision.Other> others = new ArrayList<>();
+        for (EntityMovingPlatform o : DeckRegistry.get(world)) {
+            if (o == this || o.isDead || o.geometry == null) continue;
+            others.add(new TerrainCollision.Other(o.geometry, o.getOrigin()));
+        }
+        return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
+    }
+
+    /** Server: heads the other way from where it is (no jump), and tells clients now. */
+    private void reverse() {
+        long t = path.reverseTick(pathTick);
+        if (t == pathTick) return;
+        pathTick = t;
+        syncNow();
     }
 
     /** Server, while held: keeps clients from running ahead. */

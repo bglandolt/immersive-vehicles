@@ -48,4 +48,24 @@ public final class PingPongPath {
     public Vec3 positionAt(long tick) {
         return start.add(direction.scale(travelled(tick)));
     }
+
+    /**
+     * A tick at which the structure is where it is at {@code tick} but heading the other way, for
+     * turning back when something blocks it. On a leg the phase is mirrored; in a pause (or on a
+     * path of length 0) the tick is returned as it is. The result is rounded to whole ticks, so it
+     * can be up to half a tick's travel off: the caller moves on from where the structure is, it
+     * doesn't jump.
+     */
+    public long reverseTick(long tick) {
+        double cycle = cycleTicks();
+        double leg = legTicks();
+        if (cycle <= 0 || leg <= 0) return tick;
+        double phase = ((tick % cycle) + cycle) % cycle;
+        boolean forward = phase >= pauseTicks && phase < pauseTicks + leg;
+        boolean backward = phase >= 2 * pauseTicks + leg;
+        if (!forward && !backward) return tick;
+        // Forward phase p maps to 3P + 2L - p on the way back, and the reverse: the same formula.
+        long out = Math.round(tick + (3.0 * pauseTicks + 2 * leg - 2 * phase));
+        return Math.max(0, out);
+    }
 }

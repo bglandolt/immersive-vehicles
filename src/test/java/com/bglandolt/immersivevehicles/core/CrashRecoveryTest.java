@@ -52,10 +52,14 @@ public class CrashRecoveryTest {
 
     static final class Data {
         boolean half; int items; boolean obstacle;
+        /** A player's own chest here, with this many items (-1: none); it looks like the structure's chest. */
+        int own = -1;
+        /** Items a player standing here took out of a chest (saved with the chunk, as if with the player). */
+        int pocket;
         final List<Copy> ents = new ArrayList<>();
         Data copy() {
             Data d = new Data();
-            d.half = half; d.items = items; d.obstacle = obstacle;
+            d.half = half; d.items = items; d.obstacle = obstacle; d.own = own; d.pocket = pocket;
             for (Copy c : ents) d.ents.add(c.copy());
             return d;
         }
@@ -69,9 +73,20 @@ public class CrashRecoveryTest {
         Data latest() { return queue.isEmpty() ? durable : queue.get(queue.size() - 1); }
     }
 
-    enum Scenario { ASSEMBLE_PLACE, ASSEMBLE_PLACE_BLOCKED, LOAD_PLACE, ASSEMBLE_CLEAR, PLACE_WHERE_ASSEMBLED }
+    enum Scenario {
+        ASSEMBLE_PLACE, ASSEMBLE_PLACE_BLOCKED, LOAD_PLACE, ASSEMBLE_CLEAR, PLACE_WHERE_ASSEMBLED,
+        /** A block's own code throws partway through the place (its chest is set, its contents not yet). */
+        PLACE_THROWS,
+        /** As PLACE_THROWS, and taking the blocks back out throws too. */
+        PLACE_AND_UNDO_THROW
+    }
 
     static final class DiskFull extends RuntimeException {}
+
+    /** An error thrown by a block's own code. */
+    static final class BadBlock extends RuntimeException {
+        BadBlock() { super(null, null, false, false); }
+    }
 
     static class Sim implements LedgerDriver.Host {
         final Random r;
@@ -292,6 +307,10 @@ public class CrashRecoveryTest {
             if (e.state == State.PLACED && area(a) == plc) return; // blocks a placed structure owns
             for (String n : area(a)) {
                 Data d = c(n).mem;
+                if (d.own >= 0) { // matches the structure's block: taken out like a leftover, contents gone
+                    step();
+                    d.own = -1;
+                }
                 if (!d.half) continue;
                 if (obstacles) STATS[3]++;
                 step();
@@ -309,18 +328,22 @@ public class CrashRecoveryTest {
                 step();
                 if (d.obstacle || d.half) return false;
                 d.half = true;
+                if (c(n).chest && (sc == Scenario.PLACE_THROWS || sc == Scenario.PLACE_AND_UNDO_THROW)) throw new BadBlock();
                 d.items = c(n).chest ? live.items : 0;
             }
             return true;
         }
 
         @Override public void undoPlace(Entry e) {
-            for (String n : plc) {
-                Data d = c(n).mem;
+            int undone = 0;
+            for (int i = plc.length - 1; i >= 0; i--) {
+                Data d = c(plc[i]).mem;
                 if (!d.half) continue;
+                if (sc == Scenario.PLACE_AND_UNDO_THROW && undone == 1) throw new BadBlock();
                 step();
                 d.half = false;
                 d.items = 0;
+                undone++;
             }
         }
 
@@ -353,15 +376,17 @@ public class CrashRecoveryTest {
             return true;
         }
 
-        @Override public void flush(Entry e, Area a) {
+        @Override public boolean flush(Entry e, Area a) {
             String[] ns = a == Area.ENTITY ? ents : area(a);
+            boolean all = true;
             for (String n : ns) {
                 Chunk ch = c(n);
-                if (ch.mem == null) continue;
+                if (ch.mem == null) { all = false; continue; }
                 step();
                 ch.queue.add(ch.mem.copy());
                 promote(ch);
             }
+            return all;
         }
 
         @Override public Long loadedTick(Entry e) {
@@ -405,10 +430,22 @@ public class CrashRecoveryTest {
             } else {
                 for (String n : plc) load(n);
                 for (String n : ents) load(n);
-                boolean failedBefore = writeFailed, ok;
-                try { ok = LedgerDriver.place(this, entry); } catch (DiskFull d) { ok = false; }
-                if (!writeFailed || failedBefore) assertEquals(sc != Scenario.ASSEMBLE_PLACE_BLOCKED, ok);
-                if (!ok) assertNotNull("a failed place left the vehicle", live());
+                boolean failedBefore = writeFailed, ok, threw = false;
+                try { ok = LedgerDriver.place(this, entry); } catch (DiskFull d) { ok = false; } catch (BadBlock b) { ok = false; threw = true; }
+                boolean throwing = sc == Scenario.PLACE_THROWS || sc == Scenario.PLACE_AND_UNDO_THROW;
+                if (!writeFailed || failedBefore) {
+                    assertEquals(sc != Scenario.ASSEMBLE_PLACE_BLOCKED && !throwing, ok);
+                    assertEquals(throwing, threw);
+                }
+                if (!ok && sc != Scenario.PLACE_AND_UNDO_THROW) assertNotNull("a failed place left the vehicle", live());
+                if (threw && sc == Scenario.PLACE_THROWS) {
+                    assertEquals("the place was taken back out", 0, halves(plc));
+                    assertEquals("the vehicle still holds everything", ITEMS, live().items);
+                }
+                if (threw && sc == Scenario.PLACE_AND_UNDO_THROW) {
+                    assertNull("the vehicle went: the blocks own it", live());
+                    assertTrue("the repair is to finish the place", entry.needPlaceCheck);
+                }
             }
             for (int i = 0; i < 150; i++) { tick(t++); randomChunks(); }
         }
@@ -447,7 +484,7 @@ public class CrashRecoveryTest {
             int e = liveCount();
             int s = halves(src), p = plc == src ? 0 : halves(plc);
             int items = 0;
-            for (Chunk ch : chunks.values()) items += ch.mem.items;
+            for (Chunk ch : chunks.values()) items += ch.mem.items + ch.mem.pocket;
             for (Chunk ch : chunks.values()) for (Copy cp : ch.mem.ents) items += cp.items;
             String msg = where + ": entity " + e + ", source halves " + s + ", placed halves " + p + ", items " + items
                     + ", ledger " + (entry == null ? "none" : entry.encode());
@@ -554,7 +591,7 @@ public class CrashRecoveryTest {
                 runs++;
             }
         }
-        assertEquals(200, runs);
+        assertEquals(40 * Scenario.values().length, runs);
     }
 
     @Test
@@ -599,6 +636,93 @@ public class CrashRecoveryTest {
         }
     }
 
+    // ---------------------------------------------------------------- players acting right after a command
+
+    enum PlayerAct {
+        /** After an assemble: a player puts their own chest, with their own items, where the structure's chest was. */
+        OWN_CHEST_AT_SOURCE,
+        /** After a place: a player empties the placed chest into their pockets and breaks it. */
+        EMPTY_AND_BREAK_PLACED_CHEST,
+        /** After a place that was blocked and taken back: a player puts their own chest where it would have gone. */
+        OWN_CHEST_AT_CANCELLED_PLACE
+    }
+
+    /**
+     * Runs the command, lets a player act, saves that chunk with one autosave (the act is on
+     * disk, the command a few seconds old) and crashes. Then recovers and settles. Returns
+     * whether the world kept the player's act exactly: their chest and its items, or the items
+     * they took and nothing put back.
+     */
+    static boolean playerActSurvivesACrash(PlayerAct act, long seed) {
+        Scenario sc = act == PlayerAct.OWN_CHEST_AT_CANCELLED_PLACE ? Scenario.ASSEMBLE_PLACE_BLOCKED : Scenario.ASSEMBLE_PLACE;
+        Sim s = new Sim(seed, sc);
+        for (Chunk ch : s.chunks.values()) s.load(ch.name);
+        s.known = "E1";
+        s.backupItems = s.c("S2").mem.items;
+        Entry e = LedgerRules.Entry.create(true);
+        assertTrue(LedgerDriver.assemble(s, e));
+        long t = 0;
+        for (int i = 0; i < 20; i++) s.tick(t++);
+        String where;
+        if (act == PlayerAct.OWN_CHEST_AT_SOURCE) {
+            where = "S2";
+            s.c(where).mem.own = 5;
+        } else {
+            boolean placed = LedgerDriver.place(s, s.entry);
+            assertEquals(sc == Scenario.ASSEMBLE_PLACE, placed);
+            for (int i = 0; i < 20; i++) s.tick(t++);
+            if (act == PlayerAct.EMPTY_AND_BREAK_PLACED_CHEST) {
+                where = "P2";
+                Data d = s.c(where).mem;
+                assertTrue(d.half);
+                d.pocket += d.items;
+                d.items = 0;
+                d.half = false;
+            } else {
+                where = "P1";
+                s.c(where).mem.own = 5;
+            }
+        }
+        s.autosave();
+        s.promote(s.c(where)); // that chunk's save reached the disk
+        s.crash();
+        s.recovery(false);
+        s.cleanStop();
+        s.settle();
+        Data d = s.c(where).mem;
+        int items = 0;
+        for (Chunk ch : s.chunks.values()) {
+            items += ch.mem.items + ch.mem.pocket;
+            for (Copy cp : ch.mem.ents) items += cp.items;
+        }
+        if (act == PlayerAct.EMPTY_AND_BREAK_PLACED_CHEST) return items == ITEMS && !d.half;
+        return d.own == 5 && items == ITEMS;
+    }
+
+    /**
+     * Review of 80efeb4: for about a minute after an assemble or a place, a crash made the repair
+     * undo what players had done since: a chest they built at the old spot was taken out (its
+     * items lost), a chest they emptied and broke came back full (its items copied). The chunks
+     * are now written right after the command, and from then on the ledger leaves those areas be.
+     */
+    @Test
+    public void whatPlayersDoRightAfterACommandSurvivesACrash() {
+        for (PlayerAct act : PlayerAct.values())
+            for (long seed = 0; seed < 20; seed++)
+                assertTrue(act + " seed " + seed, playerActSurvivesACrash(act, seed));
+    }
+
+    @Test
+    public void withoutWritingTheChunksRightAwayThatTestFails() {
+        LedgerDriver.trustWrittenChunks = false;
+        try {
+            for (PlayerAct act : PlayerAct.values())
+                assertFalse("control: " + act, playerActSurvivesACrash(act, 1));
+        } finally {
+            LedgerDriver.trustWrittenChunks = true;
+        }
+    }
+
     @Test
     public void theCrashTestCatchesABrokenOrder() {
         // Control: if the place set its blocks before writing the ledger, some crash must lose or duplicate.
@@ -624,12 +748,13 @@ public class CrashRecoveryTest {
             if (entry != null && entry.state == State.PLACED && !wrotePlaced) return;
             super.saveLedger();
         }
-        @Override public void flush(Entry e, Area a) {
-            super.flush(e, a);
+        @Override public boolean flush(Entry e, Area a) {
+            boolean ok = super.flush(e, a);
             if (a == Area.ENTITY && e.state == State.PLACED && !wrotePlaced) {
                 wrotePlaced = true;
                 super.saveLedger();
             }
+            return ok;
         }
     }
 
