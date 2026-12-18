@@ -1,15 +1,23 @@
 package com.bglandolt.immersivevehicles.structure;
 
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
+import com.bglandolt.immersivevehicles.core.LedgerDriver;
+import com.bglandolt.immersivevehicles.core.LedgerDriver.Area;
 import com.bglandolt.immersivevehicles.core.LedgerRules;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
+import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.gen.ChunkProviderServer;
 import net.minecraftforge.common.util.Constants;
 
 import javax.annotation.Nullable;
@@ -21,35 +29,39 @@ import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 
 /**
  * Minecraft side of the ledger that stops moving structures being lost or duplicated (review
- * item 3). The decisions are in {@link LedgerRules} (tested headless, crash simulation included);
- * this class keeps the entries on disk and carries the decisions out.
+ * item 3). It is the one source of truth for who owns a structure's blocks: the order of every
+ * change and every repair is {@link LedgerDriver}, the decisions are {@link LedgerRules}, and both
+ * are crash-tested headless (CrashRecoveryTest). This class keeps the file and does the world work.
  *
  * Files, per dimension folder ({@code <world>/data} for the overworld, {@code <world>/DIM-1/data}
  * for the Nether, and so on):
  * <ul>
- * <li>{@code immersivevehicles_ledger.dat}: one small entry per structure. Rewritten in full,
- * atomically (temporary file, then a rename), before every assemble, spawn, load, place and clear
- * takes effect, and at every autosave.</li>
+ * <li>{@code immersivevehicles_ledger.dat}: one small entry per structure, rewritten atomically
+ * (temporary file, then a rename) before every change to the world and at every autosave. It has
+ * a random id; every structure entity carries the id of the ledger that knows it, so a structure
+ * from another ledger (an older world, a lost or damaged file) is adopted, not removed.</li>
  * <li>{@code immersivevehicles/backups/<uuid>.dat}: the blocks, chest contents and path of each
- * structure, written once when it is made (they can't change while it moves). Used to rebuild a
- * structure whose entity a crash lost. Deleted with the entry.</li>
- * <li>{@code immersivevehicles/removed/<uuid>-<time>.dat}: every structure removed by the ledger,
- * by {@code /ivdeck clear} or by anything else (such as {@code /kill}). Never deleted by the mod;
- * a safety net while this code is unproven.</li>
+ * structure, written before the ledger knows it. Rebuilds a structure a crash lost, and repairs a
+ * put-back structure only half saved. Deleted with the entry.</li>
+ * <li>{@code immersivevehicles/removed/<uuid>-<time>.dat}: every structure entity the mod
+ * removes other than by putting it back as blocks. Never deleted by the mod; a safety net while
+ * this code is unproven.</li>
  * </ul>
- * Cost: nothing per tick. One check pass every 100 ticks over the entries (a handful), which only
- * reads chunks for a structure that hasn't turned up after a crash. A file write per command and
- * per autosave.
+ * Chunks are never loaded for any of this: each repair waits until the chunks it needs are loaded.
+ * Cost: one map lookup per structure per tick; a pass over the entries every 100 ticks; a file
+ * write per command and per autosave; after each command, a save of the chunks it changed.
  */
-public final class StructureLedger {
+public final class StructureLedger implements LedgerDriver.Host {
     private static final String LEDGER_FILE = "immersivevehicles_ledger.dat";
     private static final Map<World, StructureLedger> LEDGERS = new WeakHashMap<>();
 
@@ -57,26 +69,29 @@ public final class StructureLedger {
     public static final class Entry {
         public final UUID id;
         public final LedgerRules.Entry rules;
-        /** Where the blocks were assembled from (if rules.hasSource), and where they were put back (if PLACED). */
+        /** Where the blocks were assembled from (null for a loaded file), and where they were last put back. */
         @Nullable public BlockPos sourceOrigin, placedOrigin;
-        /** Entity position and path tick at the last autosave while loaded: where a rebuild goes. */
+        /** Entity position and path tick at the last ledger write while loaded: where a rebuild goes. */
         public double lastX, lastY, lastZ;
         public long lastPathTick;
-        /** Not saved: the backup's blocks, read lazily for the share checks. */
+        /** Not saved. A new entity waiting to be spawned by a command. */
+        @Nullable EntityMovingPlatform pending;
+        /** Not saved. The backup's blocks, read when first needed. */
         @Nullable BlockStructure cachedStructure;
-        boolean cacheTried;
+        boolean cacheTried, rebuildFailedLogged;
+        @Nullable BlockStructure.PlaceResult lastPlace;
 
         Entry(UUID id, LedgerRules.Entry rules) {
             this.id = id;
             this.rules = rules;
+            rules.host = this;
         }
     }
 
     private final WorldServer world;
     private final File dataDir;
     private final Map<UUID, Entry> entries = new LinkedHashMap<>();
-    /** The ledger file existed but couldn't be read: trust every structure rather than remove any. */
-    private boolean unreadable;
+    private String ledgerId;
 
     private StructureLedger(WorldServer world) {
         this.world = world;
@@ -99,303 +114,215 @@ public final class StructureLedger {
         return l;
     }
 
-    @Nullable
-    public Entry entry(UUID id) { return entries.get(id); }
+    private static Entry of(LedgerRules.Entry r) { return (Entry) r.host; }
 
     // ------------------------------------------------------------------ commands
 
-    /**
-     * Before a new structure entity is spawned: records it, with its backup, on disk. The caller
-     * then spawns the entity and, for an assemble, removes the blocks. If the spawn fails, call
-     * {@link #forget}.
-     */
-    public Entry create(EntityMovingPlatform deck, @Nullable BlockPos sourceOrigin) {
-        LedgerRules.Entry r = LedgerRules.Entry.create(sourceOrigin != null);
-        Entry e = new Entry(deck.getUniqueID(), r);
-        e.sourceOrigin = sourceOrigin;
-        noteLoaded(e, deck);
-        r.tickAtLastSave = deck.getAge();
-        r.tickFloor = deck.getAge();
-        LedgerRules.seen(r, deck.getAge());
-        entries.put(e.id, e);
-        writeBackup(e, deck);
-        save();
-        return e;
-    }
-
-    /** The spawn after {@link #create} failed: nothing changed in the world, drop the entry. */
-    public void forget(UUID id) {
-        if (entries.remove(id) != null) {
-            deleteBackup(id);
-            save();
+    /** /ivdeck assemble: {@code deck} holds the captured blocks, which are still at {@code source}. */
+    public boolean assemble(EntityMovingPlatform deck, BlockPos source) {
+        // Blocks of a structure put back here recently now belong to the new one: that entry goes
+        // in the same ledger write, so a crash can't repair (duplicate) the old put-back.
+        BlockStructure captured = deck.getStructure();
+        List<Entry> dropped = new ArrayList<>();
+        for (Entry o : new ArrayList<>(entries.values())) {
+            if (o.rules.state != LedgerRules.State.PLACED || o.placedOrigin == null) continue;
+            BlockStructure os = structureOf(o);
+            if (os != null && captured.overlaps(source, os, o.placedOrigin)) {
+                dropEntry(o.rules);
+                dropped.add(o);
+            }
+        }
+        Entry e = newEntry(deck, source);
+        try {
+            return LedgerDriver.assemble(this, e.rules);
+        } catch (RuntimeException ex) {
+            for (Entry o : dropped) entries.put(o.id, o); // the file still has them
+            ImmersiveVehicles.LOG.error("Assembling failed before the world was changed", ex);
+            return false;
         }
     }
 
-    /** Before putting a structure back as blocks at {@code at}. */
-    public void placing(EntityMovingPlatform deck, BlockPos at) {
+    /** /ivdeck spawn and /ivdeck load: a new structure with no blocks in the world. */
+    public boolean spawnNew(EntityMovingPlatform deck) {
+        Entry e = newEntry(deck, null);
+        try {
+            return LedgerDriver.load(this, e.rules);
+        } catch (RuntimeException ex) {
+            ImmersiveVehicles.LOG.error("Could not record the new structure, so it wasn't made", ex);
+            return false;
+        }
+    }
+
+    private Entry newEntry(EntityMovingPlatform deck, @Nullable BlockPos source) {
+        Entry e = new Entry(deck.getUniqueID(), LedgerRules.Entry.create(source != null));
+        e.sourceOrigin = source;
+        e.pending = deck;
+        e.cachedStructure = deck.getStructure();
+        e.cacheTried = true;
+        deck.setLedgerId(ledgerId);
+        noteAt(e, deck);
+        return e;
+    }
+
+    /**
+     * /ivdeck place: puts {@code deck} back as blocks at {@code at}. Check for obstructions first;
+     * this returns false (and the structure keeps moving, untouched) if a block was refused anyway.
+     */
+    public boolean place(EntityMovingPlatform deck, BlockPos at) {
         Entry e = entryFor(deck);
+        BlockPos was = e.placedOrigin;
         e.placedOrigin = at;
-        LedgerRules.placing(e.rules);
-        save();
+        try {
+            return LedgerDriver.place(this, e.rules);
+        } catch (RuntimeException ex) {
+            if (e.rules.state == LedgerRules.State.MOVING) e.placedOrigin = was;
+            e.lastPlace = null;
+            ImmersiveVehicles.LOG.error("Placing failed", ex);
+            return false;
+        }
     }
 
-    /** A place failed and was undone: the structure is moving again. */
-    public void placeUndone(EntityMovingPlatform deck) {
-        Entry e = entryFor(deck);
-        e.placedOrigin = null;
-        LedgerRules.revived(e.rules);
-        save();
+    /** The result of the last place, for the command's message. */
+    @Nullable
+    public BlockStructure.PlaceResult lastPlace(EntityMovingPlatform deck) {
+        Entry e = entries.get(deck.getUniqueID());
+        return e == null ? null : e.lastPlace;
     }
 
-    /** Before removing a structure on purpose ({@code /ivdeck clear}, or something like /kill). */
-    public void removing(EntityMovingPlatform deck, String why) {
+    /** /ivdeck clear, or something outside the mod (such as /kill) removing the structure. */
+    public void clear(EntityMovingPlatform deck, String why) {
         archive(deck, why);
         Entry e = entryFor(deck);
-        LedgerRules.removing(e.rules);
-        save();
+        try {
+            LedgerDriver.clear(this, e.rules);
+        } catch (RuntimeException ex) {
+            // The ledger still says it's moving, so if it's gone it will be rebuilt: nothing lost.
+            ImmersiveVehicles.LOG.error("Could not record removing moving structure {}", e.id, ex);
+        }
     }
 
-    /** The entry for a running entity; made on the spot for structures from before the ledger. */
+    /** The entry for a running entity (made on the spot if, against the rules, it has none). */
     private Entry entryFor(EntityMovingPlatform deck) {
         Entry e = entries.get(deck.getUniqueID());
-        if (e == null) {
-            e = new Entry(deck.getUniqueID(), LedgerRules.Entry.create(false));
-            e.rules.gen = deck.getLedgerGen();
-            noteLoaded(e, deck);
-            LedgerRules.seen(e.rules, deck.getAge());
-            entries.put(e.id, e);
-            writeBackup(e, deck);
+        return e != null ? e : adopt(deck);
+    }
+
+    /** Takes in a structure this ledger doesn't know (from before the ledger, or another ledger file). */
+    private Entry adopt(EntityMovingPlatform deck) {
+        Entry e = new Entry(deck.getUniqueID(), LedgerRules.adopted(deck.getLedgerGen(), deck.getAge()));
+        e.cachedStructure = deck.getStructure();
+        e.cacheTried = true;
+        deck.setLedgerId(ledgerId);
+        noteAt(e, deck);
+        entries.put(e.id, e);
+        NBTTagCompound tag = new NBTTagCompound();
+        deck.writeStructureAndPath(tag);
+        writeAtomically(backupFile(e.id), tag);
+        try {
+            saveLedger();
+        } catch (RuntimeException ex) {
+            ImmersiveVehicles.LOG.error("Could not record moving structure {}; the next autosave tries again", e.id, ex);
         }
         return e;
     }
 
-    // ------------------------------------------------------------------ entities loading
+    // ------------------------------------------------------------------ entities
 
     /**
      * Called on a structure's first server tick (after it loaded from disk or was spawned).
-     * Returns true if it may run, false if it was a stale or duplicate copy and has been removed.
+     * Returns true if it may run, false if it was a stale copy and has been removed.
      */
     public boolean verify(EntityMovingPlatform deck) {
         Entry e = entries.get(deck.getUniqueID());
-        if (!deck.isLedgerTracked() || unreadable || (e == null && deck.isFresh())) {
-            // From before the ledger, the ledger file is damaged, or spawned this session by code
-            // that didn't record it: adopt it rather than risk removing it.
-            if (e == null && deck.isFresh() && deck.isLedgerTracked() && !unreadable) {
-                ImmersiveVehicles.LOG.warn("Moving structure {} was spawned without a ledger entry; adopting it.", deck.getUniqueID());
+        boolean ours = ledgerId.equals(deck.getLedgerId());
+        if (e == null) {
+            if (!ours) {
+                ImmersiveVehicles.LOG.info("Moving structure {} is new to this world's ledger (made before it, or its ledger file "
+                        + "was lost); taking it in.", deck.getUniqueID());
+                adopt(deck);
+                return true;
             }
-            Entry adopted = entryFor(deck);
-            LedgerRules.seen(adopted.rules, deck.getAge());
-            deck.setLedgerTracked();
-            save();
+            ImmersiveVehicles.LOG.info("Moving structure {}: removed a saved copy of a structure that was put back as blocks "
+                    + "or removed earlier.", deck.getUniqueID());
+            archive(deck, "copy of a structure that was put back or removed");
+            deck.removeByLedger();
+            return false;
+        }
+        if (!ours) deck.setLedgerId(ledgerId);
+        if (LedgerRules.onEntityLoaded(e.rules, deck.getLedgerGen(), deck.getAge()) == LedgerRules.OnLoad.KEEP) {
+            LedgerRules.seen(e.rules, deck.getAge());
             return true;
         }
-        LedgerRules.OnLoad d = LedgerRules.onEntityLoaded(e == null ? null : e.rules, deck.getLedgerGen(), deck.getAge(),
-                () -> e.sourceOrigin == null ? 0 : deck.getStructure().shareInWorld(world, e.sourceOrigin),
-                () -> e.placedOrigin == null ? 0 : deck.getStructure().shareInWorld(world, e.placedOrigin));
-        switch (d) {
-            case KEEP:
-                LedgerRules.seen(e.rules, deck.getAge());
-                return true;
-            case KEEP_REVIVE:
-                ImmersiveVehicles.LOG.warn("Moving structure {} was being put back as blocks at {} when the server stopped, "
-                        + "and the blocks aren't there; it is moving again.", deck.getUniqueID(), e.placedOrigin);
-                e.placedOrigin = null;
-                LedgerRules.revived(e.rules);
-                LedgerRules.seen(e.rules, deck.getAge());
-                save();
-                return true;
-            case REMOVE_ENTITY_UNDO_PLACE:
-                int n = deck.getStructure().removeMatching(world, e.placedOrigin);
-                ImmersiveVehicles.LOG.warn("Moving structure {}: after a crash both its original blocks at {} and its put-back "
-                        + "copy at {} were saved; took the copy ({} blocks) out again.", deck.getUniqueID(), e.sourceOrigin, e.placedOrigin, n);
-                // fall through
-            case REMOVE_ENTITY_AND_ENTRY:
-                if (d == LedgerRules.OnLoad.REMOVE_ENTITY_AND_ENTRY) {
-                    ImmersiveVehicles.LOG.info("Moving structure {}: its blocks are in the world, so this saved copy of it is extra; removed it.",
-                            deck.getUniqueID());
-                }
-                archive(deck, "extra copy after a crash");
-                deck.removeByLedger();
-                entries.remove(deck.getUniqueID());
-                deleteBackup(deck.getUniqueID());
-                save();
-                return false;
-            default: // REMOVE_ENTITY
-                ImmersiveVehicles.LOG.info("Moving structure {}: removed an out-of-date saved copy (generation {}, tick {}).",
-                        deck.getUniqueID(), deck.getLedgerGen(), deck.getAge());
-                archive(deck, "out-of-date copy");
-                deck.removeByLedger();
-                return false;
-        }
+        ImmersiveVehicles.LOG.info("Moving structure {}: removed an out-of-date saved copy (generation {}, age {}; the ledger "
+                + "says {}).", deck.getUniqueID(), deck.getLedgerGen(), deck.getAge(), e.rules.encode());
+        archive(deck, "out-of-date copy");
+        deck.removeByLedger();
+        return false;
     }
 
-    // ------------------------------------------------------------------ periodic check
+    /** Every server tick of a verified structure: one map lookup. */
+    public void seen(EntityMovingPlatform deck) {
+        Entry e = entries.get(deck.getUniqueID());
+        if (e != null) LedgerRules.seen(e.rules, deck.getAge());
+    }
 
-    /** Every 100 server ticks: structures that should exist but haven't turned up. */
-    public void checkUnseen() {
-        boolean changed = false;
+    /**
+     * A structure entity is being read from disk while another copy with its id is loaded and
+     * running. Minecraft refuses the second one but keeps it in its chunk, so it would be saved
+     * again and come back later; the entity marks itself dead instead (see its readFromNBT).
+     */
+    public static boolean otherCopyLoaded(World world, EntityMovingPlatform reading) {
+        if (!(world instanceof WorldServer)) return false;
+        Entity other = ((WorldServer) world).getEntityFromUuid(reading.getUniqueID());
+        return other instanceof EntityMovingPlatform && other != reading && !other.isDead;
+    }
+
+    // ------------------------------------------------------------------ repairs and saves
+
+    /** Every 100 server ticks. */
+    public void repairAll() {
         for (Entry e : new ArrayList<>(entries.values())) {
-            Entity loaded = world.getEntityFromUuid(e.id);
-            if (loaded instanceof EntityMovingPlatform && !loaded.isDead) {
-                EntityMovingPlatform deck = (EntityMovingPlatform) loaded;
-                noteLoaded(e, deck); // not saved until the next autosave
-                if (deck.isVerified()) LedgerRules.seen(e.rules, deck.getAge());
-                continue;
-            }
-            BlockPos known = e.rules.state == LedgerRules.State.PLACED && e.placedOrigin != null
-                    ? e.placedOrigin : new BlockPos(e.lastX, e.lastY, e.lastZ);
-            boolean chunkLoaded = world.getChunkProvider().getLoadedChunk(known.getX() >> 4, known.getZ() >> 4) != null;
-            LedgerRules.OnUnseen d = LedgerRules.onUnseen(e.rules, chunkLoaded,
-                    () -> share(e, e.sourceOrigin), () -> share(e, e.placedOrigin));
-            switch (d) {
-                case WAIT:
-                    break;
-                case DROP_ENTRY:
-                    entries.remove(e.id);
-                    deleteBackup(e.id);
-                    changed = true;
-                    break;
-                case UNDO_PLACE: {
-                    BlockStructure s = structureOf(e);
-                    int n = s == null ? 0 : s.removeMatching(world, e.placedOrigin);
-                    ImmersiveVehicles.LOG.warn("Moving structure {}: after a crash both its original blocks at {} and its put-back "
-                            + "copy at {} were saved; took the copy ({} blocks) out again.", e.id, e.sourceOrigin, e.placedOrigin, n);
-                    entries.remove(e.id);
-                    deleteBackup(e.id);
-                    changed = true;
-                    break;
-                }
-                case REBUILD:
-                    changed |= rebuild(e);
-                    break;
+            EntityMovingPlatform live = live(e);
+            if (live != null) noteAt(e, live);
+            try {
+                LedgerDriver.repair(this, e.rules);
+            } catch (RuntimeException ex) {
+                ImmersiveVehicles.LOG.error("Repair of moving structure {} stopped; it's tried again later", e.id, ex);
             }
         }
-        if (changed) save();
     }
 
-    private double share(Entry e, @Nullable BlockPos at) {
-        if (at == null) return 0;
-        BlockStructure s = structureOf(e);
-        return s == null ? 0 : s.shareInWorld(world, at);
-    }
-
-    private boolean rebuild(Entry e) {
-        NBTTagCompound backup = readBackup(e.id);
-        if (backup == null) {
-            ImmersiveVehicles.LOG.error("Moving structure {} is missing after a crash and its backup can't be read; "
-                    + "it can't be rebuilt. Check {}.", e.id, new File(dataDir, "immersivevehicles"));
-            e.rules.seenThisSession = true; // don't try again this session
-            return false;
-        }
-        long tick = Math.max(e.rules.tickAtLastSave, e.rules.sessionMaxTick) + 1;
-        EntityMovingPlatform deck = EntityMovingPlatform.fromBackup(world, backup, e.id, e.rules.gen + 1, tick, e.lastPathTick);
-        if (deck == null) {
-            ImmersiveVehicles.LOG.error("Moving structure {} is missing after a crash and its backup has no usable blocks.", e.id);
-            e.rules.seenThisSession = true;
-            return false;
-        }
-        if (!world.spawnEntity(deck)) return false; // usually: the real one is loaded after all (same id); look again later
-        LedgerRules.rebuilt(e.rules, tick);
-        e.placedOrigin = null;
-        ImmersiveVehicles.LOG.warn("Moving structure {} went missing in a crash; rebuilt it from its backup at {} {} {}.",
-                e.id, (int) deck.posX, (int) deck.posY, (int) deck.posZ);
-        return true;
-    }
-
-    // ------------------------------------------------------------------ saves
-
-    /** WorldEvent.Save: an autosave (or /save-all) is writing every chunk. */
+    /** WorldEvent.Save: an autosave (or /save-all) has just queued every chunk. */
     public void onWorldSave() {
-        for (Iterator<Entry> it = entries.values().iterator(); it.hasNext(); ) {
-            Entry e = it.next();
-            Entity loaded = world.getEntityFromUuid(e.id);
-            Long tick = null;
-            if (loaded instanceof EntityMovingPlatform && !loaded.isDead && ((EntityMovingPlatform) loaded).isVerified()) {
-                noteLoaded(e, (EntityMovingPlatform) loaded);
-                tick = ((EntityMovingPlatform) loaded).getAge();
-            }
-            if (LedgerRules.onAutosave(e.rules, tick)) {
-                it.remove();
-                deleteBackup(e.id);
-            }
+        for (Entry e : new ArrayList<>(entries.values())) LedgerDriver.autosave(this, e.rules);
+        try {
+            saveLedger();
+        } catch (RuntimeException ex) {
+            ImmersiveVehicles.LOG.error("Autosave of the moving structure ledger failed", ex);
         }
-        save();
     }
 
     /** WorldEvent.Unload: the world was saved and flushed (server stop, or a dimension unloading). */
     public static void onWorldUnload(World world) {
         StructureLedger l = LEDGERS.remove(world);
         if (l == null) return;
-        for (Iterator<Entry> it = l.entries.values().iterator(); it.hasNext(); ) {
-            Entry e = it.next();
-            Entity loaded = l.world.getEntityFromUuid(e.id);
-            Long tick = null;
-            if (loaded instanceof EntityMovingPlatform && !loaded.isDead && ((EntityMovingPlatform) loaded).isVerified()) {
-                l.noteLoaded(e, (EntityMovingPlatform) loaded);
-                tick = ((EntityMovingPlatform) loaded).getAge();
-            }
-            if (LedgerRules.onCleanUnload(e.rules, tick)) {
-                it.remove();
-                l.deleteBackup(e.id);
-            }
+        for (Entry e : new ArrayList<>(l.entries.values())) {
+            if (LedgerRules.onCleanUnload(e.rules, l.loadedTick(e.rules))) l.dropEntry(e.rules);
         }
-        l.save();
+        l.saveLedger();
     }
 
-    private void noteLoaded(Entry e, EntityMovingPlatform deck) {
-        e.lastX = deck.posX;
-        e.lastY = deck.posY;
-        e.lastZ = deck.posZ;
-        e.lastPathTick = deck.getPathTick();
-    }
+    // ------------------------------------------------------------------ LedgerDriver.Host
 
-    // ------------------------------------------------------------------ files
-
-    private void load() {
-        File f = new File(dataDir, LEDGER_FILE);
-        if (!f.isFile()) return;
-        try {
-            NBTTagCompound root = CompressedStreamTools.readCompressed(Files.newInputStream(f.toPath()));
-            NBTTagList list = root.getTagList("Entries", Constants.NBT.TAG_COMPOUND);
-            for (int i = 0; i < list.tagCount(); i++) {
-                NBTTagCompound t = list.getCompoundTagAt(i);
-                LedgerRules.Entry r = new LedgerRules.Entry();
-                r.state = LedgerRules.State.values()[Math.max(0, Math.min(2, t.getInteger("State")))];
-                r.gen = t.getInteger("Gen");
-                r.pendingSaves = t.getInteger("Pending");
-                r.hasSource = t.getBoolean("HasSource");
-                r.sourcePendingSaves = t.getInteger("SourcePending");
-                r.tickAtLastSave = t.getLong("TickAtLastSave");
-                r.tickFloor = t.getLong("TickFloor");
-                Entry e = new Entry(t.getUniqueId("Id"), r);
-                if (t.hasKey("Source")) e.sourceOrigin = BlockPos.fromLong(t.getLong("Source"));
-                if (t.hasKey("Placed")) e.placedOrigin = BlockPos.fromLong(t.getLong("Placed"));
-                e.lastX = t.getDouble("X");
-                e.lastY = t.getDouble("Y");
-                e.lastZ = t.getDouble("Z");
-                e.lastPathTick = t.getLong("PathTick");
-                entries.put(e.id, e);
-            }
-        } catch (IOException | RuntimeException ex) {
-            unreadable = true;
-            entries.clear();
-            ImmersiveVehicles.LOG.error("Could not read {}; moving structures in {} will be kept as they load, "
-                    + "without duplicate checks, until it is rewritten.", f, world.provider.getDimensionType().getName(), ex);
-        }
-    }
-
-    private void save() {
+    @Override
+    public void saveLedger() {
         NBTTagList list = new NBTTagList();
         for (Entry e : entries.values()) {
+            EntityMovingPlatform live = live(e);
+            if (live != null) noteAt(e, live);
             NBTTagCompound t = new NBTTagCompound();
             t.setUniqueId("Id", e.id);
-            t.setInteger("State", e.rules.state.ordinal());
-            t.setInteger("Gen", e.rules.gen);
-            t.setInteger("Pending", e.rules.pendingSaves);
-            t.setBoolean("HasSource", e.rules.hasSource);
-            t.setInteger("SourcePending", e.rules.sourcePendingSaves);
-            t.setLong("TickAtLastSave", e.rules.tickAtLastSave);
-            t.setLong("TickFloor", e.rules.tickFloor);
+            t.setString("Rules", e.rules.encode());
             if (e.sourceOrigin != null) t.setLong("Source", e.sourceOrigin.toLong());
             if (e.placedOrigin != null) t.setLong("Placed", e.placedOrigin.toLong());
             t.setDouble("X", e.lastX);
@@ -405,20 +332,278 @@ public final class StructureLedger {
             list.appendTag(t);
         }
         NBTTagCompound root = new NBTTagCompound();
+        root.setString("LedgerId", ledgerId);
         root.setTag("Entries", list);
-        if (writeAtomically(new File(dataDir, LEDGER_FILE), root)) unreadable = false;
+        if (!writeAtomically(new File(dataDir, LEDGER_FILE), root))
+            throw new IllegalStateException("Could not write the moving structure ledger; nothing was changed in the world");
+    }
+
+    @Override
+    public void writeBackup(LedgerRules.Entry r) {
+        Entry e = of(r);
+        EntityMovingPlatform deck = e.pending != null ? e.pending : live(e);
+        if (deck == null) throw new IllegalStateException("No structure to back up for " + e.id);
+        NBTTagCompound tag = new NBTTagCompound();
+        deck.writeStructureAndPath(tag);
+        if (!writeAtomically(backupFile(e.id), tag))
+            throw new IllegalStateException("Could not write the backup of moving structure " + e.id + "; nothing was changed in the world");
+    }
+
+    @Override
+    public void addEntry(LedgerRules.Entry r) {
+        entries.put(of(r).id, of(r));
+    }
+
+    @Override
+    public void dropEntry(LedgerRules.Entry r) {
+        Entry e = of(r);
+        entries.remove(e.id);
+        File f = backupFile(e.id);
+        if (f.isFile() && !f.delete()) ImmersiveVehicles.LOG.warn("Could not delete {}", f);
+    }
+
+    @Override
+    public boolean spawn(LedgerRules.Entry r, long tick) {
+        Entry e = of(r);
+        if (e.pending != null) {
+            EntityMovingPlatform d = e.pending;
+            e.pending = null;
+            return world.spawnEntity(d);
+        }
+        NBTTagCompound backup = readBackup(e.id);
+        EntityMovingPlatform d = backup == null ? null
+                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.lastPathTick, ledgerId);
+        if (d == null) {
+            if (!e.rebuildFailedLogged) {
+                e.rebuildFailedLogged = true;
+                ImmersiveVehicles.LOG.error("Moving structure {} has to be rebuilt after a crash, but its backup in {} can't be read. "
+                        + "Its ledger entry is kept so nothing else removes it; see the removed folder for older copies.",
+                        e.id, new File(dataDir, "immersivevehicles"));
+            }
+            return false;
+        }
+        if (!world.spawnEntity(d)) return false; // its chunk isn't loaded (spawnEntity never loads one)
+        ImmersiveVehicles.LOG.warn("Moving structure {} went missing in a crash; rebuilt it from its backup at {} {} {} "
+                + "(generation {}).", e.id, (int) d.posX, (int) d.posY, (int) d.posZ, r.gen);
+        return true;
+    }
+
+    @Override
+    public void removeEntity(LedgerRules.Entry r) {
+        EntityMovingPlatform d = live(of(r));
+        if (d != null) d.removeByLedger();
+    }
+
+    @Override
+    public void removeBlocks(LedgerRules.Entry r, Area a) {
+        Entry e = of(r);
+        BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
+        BlockStructure s = structureOf(e);
+        if (origin == null || s == null) return;
+        int n = s.removeMatching(world, origin, this::ownedByPlaced);
+        if (n > 0 && e.pending == null && live(e) == null) {
+            ImmersiveVehicles.LOG.info("Moving structure {}: took {} leftover blocks out at {} {} {} after a restart.",
+                    e.id, n, origin.getX(), origin.getY(), origin.getZ());
+        }
+        closeStaleContainers(world);
+    }
+
+    /** True if a structure the ledger says was put back as blocks has a block at {@code p}. */
+    private boolean ownedByPlaced(BlockPos p) {
+        for (Entry o : entries.values()) {
+            if (o.rules.state != LedgerRules.State.PLACED || o.placedOrigin == null) continue;
+            BlockStructure s = structureOf(o);
+            if (s != null && s.covers(o.placedOrigin, p)) return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean placeBlocks(LedgerRules.Entry r) {
+        Entry e = of(r);
+        EntityMovingPlatform d = live(e);
+        BlockStructure s = d != null ? d.getStructure() : structureOf(e);
+        if (s == null || e.placedOrigin == null) return false;
+        e.lastPlace = s.placeInWorld(world, e.placedOrigin);
+        return e.lastPlace.ok();
+    }
+
+    @Override
+    public void undoPlace(LedgerRules.Entry r) {
+        Entry e = of(r);
+        BlockStructure s = structureOf(e);
+        if (s != null && e.lastPlace != null) s.undoPlace(world, e.lastPlace);
+        closeStaleContainers(world);
+    }
+
+    @Override
+    public LedgerRules.PlaceCheck checkPlace(LedgerRules.Entry r) {
+        Entry e = of(r);
+        BlockStructure s = structureOf(e);
+        if (s == null || e.placedOrigin == null) return LedgerRules.PlaceCheck.COMPLETE; // nothing to compare with: leave it be
+        LedgerRules.PlaceCheck c = s.checkPlaced(world, e.placedOrigin);
+        if (c == LedgerRules.PlaceCheck.BLOCKED) {
+            ImmersiveVehicles.LOG.warn("Moving structure {} was being put back at {} when the server stopped, only part of it was "
+                    + "saved, and something now stands where the rest goes; it is moving again instead.", e.id, e.placedOrigin);
+        }
+        return c;
+    }
+
+    @Override
+    public void fillPlace(LedgerRules.Entry r) {
+        Entry e = of(r);
+        BlockStructure s = structureOf(e);
+        if (s == null || e.placedOrigin == null) return;
+        int n = s.fillMissing(world, e.placedOrigin);
+        ImmersiveVehicles.LOG.warn("Moving structure {} was being put back at {} when the server stopped and only part of it was "
+                + "saved; put the {} missing blocks back from its backup.", e.id, e.placedOrigin, n);
+    }
+
+    @Override
+    public boolean loaded(LedgerRules.Entry r, Area a) {
+        Entry e = of(r);
+        if (a == Area.ENTITY) return chunkLoaded(MathHelper.floor(e.lastX) >> 4, MathHelper.floor(e.lastZ) >> 4);
+        // Only needed for a repair; skip reading the backup otherwise.
+        if (a == Area.SOURCE && !r.needSourceCleanup) return false;
+        if (a == Area.PLACED && !(r.needPlacedCleanup || r.needPlaceCheck)) return false;
+        BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
+        BlockStructure s = structureOf(e);
+        if (origin == null || s == null) return false;
+        for (long key : chunksOf(origin, s)) if (!chunkLoaded((int) (key >> 32), (int) key)) return false;
+        return true;
+    }
+
+    @Override
+    public void flush(LedgerRules.Entry r, Area a) {
+        Entry e = of(r);
+        Set<Long> keys = new LinkedHashSet<>();
+        if (a == Area.ENTITY) {
+            EntityMovingPlatform d = live(e);
+            AxisAlignedBB bb = d != null ? d.getEntityBoundingBox() : new AxisAlignedBB(e.lastX, e.lastY, e.lastZ, e.lastX, e.lastY, e.lastZ);
+            for (int cx = MathHelper.floor(bb.minX) >> 4; cx <= MathHelper.floor(bb.maxX) >> 4; cx++)
+                for (int cz = MathHelper.floor(bb.minZ) >> 4; cz <= MathHelper.floor(bb.maxZ) >> 4; cz++) keys.add(key(cx, cz));
+            keys.add(key(MathHelper.floor(e.lastX) >> 4, MathHelper.floor(e.lastZ) >> 4));
+        } else {
+            BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
+            BlockStructure s = structureOf(e);
+            if (origin == null || s == null) return;
+            keys.addAll(chunksOf(origin, s));
+        }
+        saveChunksNow(keys);
+    }
+
+    @Override
+    @Nullable
+    public Long loadedTick(LedgerRules.Entry r) {
+        EntityMovingPlatform d = live(of(r));
+        return d == null || !d.isVerified() ? null : d.getAge();
+    }
+
+    // ------------------------------------------------------------------ world helpers
+
+    @Nullable
+    private EntityMovingPlatform live(Entry e) {
+        Entity x = world.getEntityFromUuid(e.id);
+        return x instanceof EntityMovingPlatform && !x.isDead ? (EntityMovingPlatform) x : null;
+    }
+
+    private void noteAt(Entry e, EntityMovingPlatform d) {
+        e.lastX = d.posX;
+        e.lastY = d.posY;
+        e.lastZ = d.posZ;
+        e.lastPathTick = d.getPathTick();
+    }
+
+    private boolean chunkLoaded(int cx, int cz) {
+        return world.getChunkProvider().getLoadedChunk(cx, cz) != null;
+    }
+
+    private static long key(int cx, int cz) { return ((long) cx << 32) | (cz & 0xFFFFFFFFL); }
+
+    private static Set<Long> chunksOf(BlockPos origin, BlockStructure s) {
+        Set<Long> keys = new LinkedHashSet<>();
+        for (int cx = origin.getX() >> 4; cx <= (origin.getX() + s.sizeX() - 1) >> 4; cx++)
+            for (int cz = origin.getZ() >> 4; cz <= (origin.getZ() + s.sizeZ() - 1) >> 4; cz++) keys.add(key(cx, cz));
+        return keys;
+    }
+
+    /**
+     * Saves these chunks (the loaded ones) and waits until the chunk writer has written them, so
+     * the change can't be lost with the next crash. Runs only after a command, not every tick.
+     */
+    private void saveChunksNow(Set<Long> keys) {
+        ChunkProviderServer p = world.getChunkProvider();
+        boolean any = false;
+        for (long k : keys) {
+            Chunk c = p.getLoadedChunk((int) (k >> 32), (int) k);
+            if (c == null) continue;
+            try {
+                c.setLastSaveTime(world.getTotalWorldTime());
+                p.chunkLoader.saveChunk(world, c);
+                any = true;
+            } catch (Exception ex) {
+                ImmersiveVehicles.LOG.error("Could not save chunk {} {} right away; the next autosave will.", c.x, c.z, ex);
+            }
+        }
+        if (any) p.chunkLoader.flush();
+    }
+
+    /**
+     * Players with a chest (or any block screen) open in blocks that just left the world: close it
+     * now, before their next click is handled. Minecraft handles a click without checking the
+     * block is still there, so an open screen could otherwise take items the structure now holds.
+     */
+    public static void closeStaleContainers(World world) {
+        for (EntityPlayer p : world.playerEntities) {
+            if (!(p instanceof EntityPlayerMP) || p.openContainer == p.inventoryContainer) continue;
+            if (!p.openContainer.canInteractWith(p)) ((EntityPlayerMP) p).closeScreen();
+        }
+    }
+
+    // ------------------------------------------------------------------ files
+
+    private void load() {
+        File f = new File(dataDir, LEDGER_FILE);
+        if (!f.isFile()) {
+            ledgerId = UUID.randomUUID().toString();
+            return;
+        }
+        try {
+            NBTTagCompound root = CompressedStreamTools.readCompressed(Files.newInputStream(f.toPath()));
+            String id = root.getString("LedgerId");
+            if (id.isEmpty()) throw new IOException("no ledger id");
+            NBTTagList list = root.getTagList("Entries", Constants.NBT.TAG_COMPOUND);
+            Map<UUID, Entry> read = new LinkedHashMap<>();
+            for (int i = 0; i < list.tagCount(); i++) {
+                NBTTagCompound t = list.getCompoundTagAt(i);
+                Entry e = new Entry(t.getUniqueId("Id"), LedgerRules.Entry.decode(t.getString("Rules")));
+                if (t.hasKey("Source")) e.sourceOrigin = BlockPos.fromLong(t.getLong("Source"));
+                if (t.hasKey("Placed")) e.placedOrigin = BlockPos.fromLong(t.getLong("Placed"));
+                e.lastX = t.getDouble("X");
+                e.lastY = t.getDouble("Y");
+                e.lastZ = t.getDouble("Z");
+                e.lastPathTick = t.getLong("PathTick");
+                LedgerRules.afterRestart(e.rules);
+                read.put(e.id, e);
+            }
+            ledgerId = id;
+            entries.putAll(read);
+        } catch (IOException | RuntimeException ex) {
+            // Start a new ledger: every structure entity carries the old id, so each is taken in
+            // as it loads rather than removed. Leftover blocks after a crash can't be cleaned up.
+            ledgerId = UUID.randomUUID().toString();
+            entries.clear();
+            File aside = new File(dataDir, LEDGER_FILE + ".damaged-" + new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date()));
+            boolean moved = f.renameTo(aside);
+            ImmersiveVehicles.LOG.error("Could not read {} ({}). Started a new ledger; moving structures in {} are taken in as they "
+                    + "load. If the server crashed just before, check for leftover or missing blocks near them.",
+                    moved ? aside : f, moved ? "kept as " + aside.getName() : "left in place",
+                    world.provider.getDimensionType().getName(), ex);
+        }
     }
 
     private File backupFile(UUID id) {
         return new File(new File(new File(dataDir, "immersivevehicles"), "backups"), id + ".dat");
-    }
-
-    private void writeBackup(Entry e, EntityMovingPlatform deck) {
-        NBTTagCompound tag = new NBTTagCompound();
-        deck.writeStructureAndPath(tag);
-        writeAtomically(backupFile(e.id), tag);
-        e.cachedStructure = deck.getStructure();
-        e.cacheTried = true;
     }
 
     @Nullable
@@ -435,17 +620,17 @@ public final class StructureLedger {
 
     @Nullable
     private BlockStructure structureOf(Entry e) {
-        if (!e.cacheTried) {
+        if (e.cachedStructure == null && !e.cacheTried) {
             e.cacheTried = true;
-            NBTTagCompound tag = readBackup(e.id);
-            if (tag != null && tag.hasKey("Structure")) e.cachedStructure = BlockStructure.readNBT(tag.getCompoundTag("Structure"));
+            EntityMovingPlatform d = live(e);
+            if (d != null) {
+                e.cachedStructure = d.getStructure();
+            } else {
+                NBTTagCompound tag = readBackup(e.id);
+                if (tag != null && tag.hasKey("Structure")) e.cachedStructure = BlockStructure.readNBT(tag.getCompoundTag("Structure"));
+            }
         }
         return e.cachedStructure;
-    }
-
-    private void deleteBackup(UUID id) {
-        File f = backupFile(id);
-        if (f.isFile() && !f.delete()) ImmersiveVehicles.LOG.warn("Could not delete {}", f);
     }
 
     /** Keeps a copy of a structure the mod is about to remove, in case a rule here is wrong. */
@@ -454,7 +639,7 @@ public final class StructureLedger {
         deck.writeStructureAndPath(tag);
         tag.setString("RemovedBecause", why);
         tag.setLong("RemovedAt", System.currentTimeMillis());
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS").format(new Date());
         File f = new File(new File(new File(dataDir, "immersivevehicles"), "removed"), deck.getUniqueID() + "-" + stamp + ".dat");
         writeAtomically(f, tag);
     }
@@ -467,8 +652,11 @@ public final class StructureLedger {
         }
         File tmp = new File(dir, target.getName() + ".tmp");
         try {
-            try (java.io.OutputStream out = Files.newOutputStream(tmp.toPath())) {
-                CompressedStreamTools.writeCompressed(tag, out);
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            CompressedStreamTools.writeCompressed(tag, bytes); // closes the stream it's given
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                bytes.writeTo(out);
+                out.getFD().sync(); // on the disk before the rename, so a power cut can't leave an empty file
             }
             try {
                 Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -483,12 +671,15 @@ public final class StructureLedger {
     }
 
     /** For /ivdeck ledger: one line per entry. */
-    public java.util.List<String> describe() {
-        java.util.List<String> out = new ArrayList<>();
+    public List<String> describe() {
+        List<String> out = new ArrayList<>();
         for (Entry e : entries.values()) {
-            out.add(String.format("%s %s gen %d, near %d %d %d%s", e.id.toString().substring(0, 8), e.rules.state, e.rules.gen,
-                    (int) e.lastX, (int) e.lastY, (int) e.lastZ,
-                    e.rules.pending() || e.rules.sourcePending() ? ", waiting for saves" : ""));
+            LedgerRules.Entry r = e.rules;
+            boolean waiting = r.sourceCleanup > 0 || r.placedCleanup > 0 || r.placeSaves > 0 || r.removedSaves > 0;
+            boolean repair = r.needSourceCleanup || r.needPlacedCleanup || r.needPlaceCheck || (r.state == LedgerRules.State.MOVING && !r.seenThisSession);
+            out.add(String.format("%s %s gen %d, near %d %d %d%s%s", e.id.toString().substring(0, 8), r.state, r.gen,
+                    (int) e.lastX, (int) e.lastY, (int) e.lastZ, waiting ? ", waiting for saves" : "",
+                    repair ? ", repair waiting for its chunks" : ""));
         }
         return out;
     }
