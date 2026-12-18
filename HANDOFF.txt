@@ -1,5 +1,5 @@
-HANDOFF: moving-structure engine (stages 1, 1b)
-================================================
+HANDOFF: moving-structure engine (stages 1, 1b, 2)
+===================================================
 For the Claude on the user's PC. Written Dec 16, 2026, updated Dec 18, 2026.
 Stages are in PLAN.md. Each stage is its own git commit, so you can build and
 test one at a time (git log; git checkout <commit>).
@@ -7,7 +7,7 @@ test one at a time (git log; git checkout <commit>).
 0. WHAT IS AND ISN'T COMPILED
 -----------------------------
 - COMPILED AND TESTED HERE: everything under src/main/java/.../core/
-  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders) and the
+  (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders, BlockGrid) and the
   test classes under src/test. Compiled with javac --release 8, all JUnit
   tests pass (count in section 4).
   This code has no Minecraft imports.
@@ -47,9 +47,21 @@ any local Gradle: `gradle wrapper --gradle-version 4.9`.
   MessageContext#getServerHandler().player (a field in 1.12.2, not a method).
   EntityPlayerMP#getServerWorld().addScheduledTask(Runnable).
 - client/ClientProxy: Minecraft#addScheduledTask(Runnable).
-- client/RenderMovingPlatform: BlockModelRenderer#renderModel(IBlockAccess,
-  IBakedModel, IBlockState, BlockPos, BufferBuilder, boolean). Modelled on
-  vanilla RenderFallingBlock.
+- client/RenderMovingPlatform (stage 2): BlockRendererDispatcher#renderBlock(
+  IBlockState, BlockPos, IBlockAccess, BufferBuilder), GLAllocation
+  generate/deleteDisplayLists, GlStateManager glNewList/glEndList/callList,
+  ForgeHooksClient.setRenderLayer, Block#canRenderInLayer.
+- structure/BlockStructure (stage 2): IBlockState#addCollisionBoxToList(World,
+  BlockPos, AxisAlignedBB, List, Entity, boolean), TileEntity
+  .INFINITE_EXTENT_AABB (Forge field), BlockPos.getAllInBoxMutable,
+  World#isOutsideBuildHeight, World#notifyNeighborsOfStateChange(pos, block,
+  boolean), Block#isReplaceable(IBlockAccess, BlockPos).
+- structure/StructureBlockAccess: must implement every IBlockAccess method of
+  1.12.2 (plus Forge's isSideSolid). If one is missing, add it returning
+  air / 0 / false.
+- IVConfig: @Config annotations; ConfigChangedEvent.OnConfigChangedEvent.
+- command/CommandDeck: CommandBase.parseBlockPos(sender, args, index,
+  centerBlock) and getTabCompletionCoordinate(args, index, pos).
 
 3. LAYOUT
 ---------
@@ -58,11 +70,16 @@ core/      pure maths, no Minecraft. Tested.
   PingPongPath  the deck's back-and-forth route; position = f(tick)
   DeckGeometry  the deck's block boxes in local coordinates
   RemoteRiders  stage 1b: other riders' deck-local positions, with a short lerp
+  BlockGrid     stage 2: a structure's blocks as palette numbers in a 3D grid
 deck/      Forge glue: collision event, per-tick carrying, registry of decks,
            RiderSyncServer (stage 1b)
 net/       stage 1b packets: MessageRiderSync (server to client),
            MessageOwnRider (client to server)
-entity/    EntityMovingPlatform (5x5 oak planks by default, saves to NBT)
+entity/    EntityMovingPlatform: holds a BlockStructure, saves to NBT
+structure/ stage 2: BlockStructure (blocks, palette, chest data; capture from
+           and place back into the world; collision shapes) and
+           StructureBlockAccess (the structure seen as a tiny world)
+IVConfig   config/immersivevehicles.cfg: maxStructureSize, structureFolders
 client/    renderer, client tick hook
 command/   /ivdeck
 
@@ -83,9 +100,17 @@ client puts those riders on its own copy of the deck (ClientRiderSync), with a
 takes over again. Cost: one small packet per deck per tick, only while it has
 riders and only to players within 128 blocks.
 
+Stage 2, any block shape: a moving structure is now any set of blocks
+(BlockStructure), not just a 5x5 floor. Its collision is each block's own
+vanilla shape (slabs, stairs, fences...), worked out once when it's made, and
+looked up through a per-column index so a big ship costs about the same per
+entity as the 5x5. It's drawn from two cached display lists, compiled once.
+/ivdeck assemble lifts blocks out of the world (chests keep their contents,
+stored on the server) and /ivdeck place puts them back as normal blocks.
+
 4. HEADLESS TESTS (already passing here)
 ----------------------------------------
-Run here on Dec 18: 18 tests, all passing (stage 1b).
+Run here on Dec 18: 21 tests, all passing (stage 2).
 
 DeckSimulationTest runs 5 simulated 0.6x1.8 bodies with vanilla-like gravity,
 jumping, friction and a Y-X-Z collision sweep on decks moving sideways, up,
@@ -130,6 +155,27 @@ Single player first, then a dedicated server with allow-flight=false:
   h. Spawn 10+ decks and watch TPS (F3 / a profiler). Pass: no visible cost
      with players nowhere near them.
 
+  STAGE 2 (any block shape), single player first:
+  i.  Build a small boat-shaped thing in the air: a plank floor, a few
+      stairs and slabs, a fence rail, glass, a torch, a chest with items,
+      a door. Stand on it and run
+        /ivdeck assemble ~-4 ~-1 ~-4 ~4 ~4 ~4 12 0.1 forward
+      (corners relative to you; adjust to your build).
+      Pass: the blocks vanish from the world and the same shape moves, with
+      you still on it. Fences, stairs and slabs are solid at their real
+      shape. Glass is see-through. Nothing drops as items.
+  j.  Walk up its stairs and slabs and along the fence while it moves.
+      Pass: same as test a-b. Mobs too (test e).
+  k.  /ivdeck place while it's mid-way. Pass: it becomes normal blocks at
+      the nearest whole block, you stay on it, the chest still has its
+      items, and the door works.
+  l.  Save and reload with an assembled structure moving. Pass: same shape
+      and chest contents (check after /ivdeck place).
+  m.  /ivdeck assemble a 32x32x32 area (the default limit) and check
+      F3 frame time and TPS. Pass: no stutter after the first frame.
+  n.  Over the limit: a 33-block area. Pass: refused with a message.
+      Change maxStructureSize in config/immersivevehicles.cfg to raise it.
+
 Report what fails with the mode, speed and what you saw.
 
 6. KNOWN LIMITATIONS (expected, not bugs)
@@ -140,6 +186,12 @@ Report what fails with the mode, speed and what you saw.
 - Nothing stops the deck crushing you against a ceiling, and moving up into
   you from below only works for things already standing on it.
 - The deck passes through terrain.
+- Stage 2: chests, signs, banners, skulls and other blocks drawn by a tile
+  entity renderer are invisible while moving (still solid, and come back on
+  /ivdeck place). Inside a structure everything is lit as full daylight.
+  Blocks can't be placed on or broken from a moving structure yet; you can't
+  open its chests while it moves. Water inside a build is left behind.
+- /ivdeck clear deletes structures with their blocks (it's a test command).
 - The server trusts the client about player collision with decks.
 - No step sounds on the deck. Ridden horses/boats on a deck aren't handled.
   Arrows aren't carried. No rotation yet.

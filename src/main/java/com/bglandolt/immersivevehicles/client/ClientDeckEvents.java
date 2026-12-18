@@ -19,8 +19,10 @@ public class ClientDeckEvents {
         if (mc.world != null) {
             DeckTicker.tickWorld(mc.world, mc.player);
             ClientRiderSync.tick(mc.world, mc.player);
+            if (mc.world.getTotalWorldTime() % 40 == 0) RenderMovingPlatform.sweep(false);
         } else {
             ClientRiderSync.clear();
+            RenderMovingPlatform.sweep(true);
         }
     }
 }

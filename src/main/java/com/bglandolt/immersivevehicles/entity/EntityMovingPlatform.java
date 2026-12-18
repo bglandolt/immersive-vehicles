@@ -5,9 +5,9 @@ import com.bglandolt.immersivevehicles.core.PingPongPath;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
 import com.bglandolt.immersivevehicles.deck.McBox;
+import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.block.Block;
-import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.Entity;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
@@ -15,7 +15,6 @@ import net.minecraft.network.datasync.DataParameter;
 import net.minecraft.network.datasync.DataSerializers;
 import net.minecraft.network.datasync.EntityDataManager;
 import net.minecraft.util.DamageSource;
-import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.world.World;
 import net.minecraftforge.fml.common.network.ByteBufUtils;
@@ -29,8 +28,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Stage 1 moving structure: a flat floor of one block type (default 5x5 oak planks) that travels
- * back and forth on a {@link PingPongPath}.
+ * A moving structure: any block layout ({@link BlockStructure}, stage 2), stage 1's 5x5 oak floor
+ * by default, travelling back and forth on a {@link PingPongPath} (or standing still).
  *
  * Deliberately extends {@link Entity}, not EntityBoat (MovingWorld's choice), so it carries none of
  * the boat's single-rider, water and damage behaviour.
@@ -51,8 +50,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     private PingPongPath path;
     private long pathTick;
-    private int sizeX = 5, sizeZ = 5;
-    private IBlockState deckState = Blocks.PLANKS.getDefaultState();
+    private BlockStructure structure = BlockStructure.flat(5, 5, Blocks.PLANKS.getDefaultState());
     private DeckGeometry geometry = DeckGeometry.flatFloor(5, 5);
 
     /** Set by onUpdate, consumed by DeckTicker: the world updated this deck this tick. */
@@ -73,13 +71,12 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.setSize(5.0F, 1.0F);
     }
 
-    public EntityMovingPlatform(World world, PingPongPath path, int sizeX, int sizeZ, IBlockState state) {
+    /** The structure must have collision (see {@link BlockStructure#buildGeometry}); geometry is its result. */
+    public EntityMovingPlatform(World world, PingPongPath path, BlockStructure structure, DeckGeometry geometry) {
         this(world);
         this.path = path;
-        this.sizeX = sizeX;
-        this.sizeZ = sizeZ;
-        this.deckState = state;
-        this.geometry = DeckGeometry.flatFloor(sizeX, sizeZ);
+        this.structure = structure;
+        this.geometry = geometry;
         this.pathTick = 0;
         Vec3 p = path.positionAt(0);
         setPosition(p.x, p.y, p.z);
@@ -90,11 +87,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     public DeckGeometry getGeometry() { return geometry; }
 
-    public IBlockState getDeckState() { return deckState; }
-
-    public int getSizeX() { return sizeX; }
-
-    public int getSizeZ() { return sizeZ; }
+    public BlockStructure getStructure() { return structure; }
 
     public Vec3 getOrigin() { return McBox.pos(this); }
 
@@ -220,12 +213,23 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     @Override
     protected void readEntityFromNBT(NBTTagCompound tag) {
-        sizeX = Math.max(1, tag.getInteger("SizeX"));
-        sizeZ = Math.max(1, tag.getInteger("SizeZ"));
-        Block block = Block.getBlockFromName(tag.getString("Block"));
-        if (block == null || block == Blocks.AIR) block = Blocks.PLANKS;
-        deckState = block.getStateFromMeta(tag.getInteger("Meta"));
-        geometry = DeckGeometry.flatFloor(sizeX, sizeZ);
+        BlockStructure read;
+        if (tag.hasKey("Structure")) {
+            read = BlockStructure.readNBT(tag.getCompoundTag("Structure"));
+        } else {
+            // Stage 1 save: a flat floor of one block.
+            Block block = Block.getBlockFromName(tag.getString("Block"));
+            if (block == null || block == Blocks.AIR) block = Blocks.PLANKS;
+            read = BlockStructure.flat(Math.max(1, tag.getInteger("SizeX")), Math.max(1, tag.getInteger("SizeZ")),
+                    block.getStateFromMeta(tag.getInteger("Meta")));
+        }
+        DeckGeometry g = read == null ? null : read.buildGeometry(world);
+        if (g == null) {
+            path = null; // nothing solid left (blocks from a removed mod): onUpdate removes it
+            return;
+        }
+        structure = read;
+        geometry = g;
         NBTTagCompound p = tag.getCompoundTag("Path");
         path = new PingPongPath(
                 new Vec3(p.getDouble("SX"), p.getDouble("SY"), p.getDouble("SZ")),
@@ -239,12 +243,12 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     @Override
     protected void writeEntityToNBT(NBTTagCompound tag) {
+        write(tag, true);
+    }
+
+    private void write(NBTTagCompound tag, boolean withTiles) {
         if (path == null) return;
-        tag.setInteger("SizeX", sizeX);
-        tag.setInteger("SizeZ", sizeZ);
-        ResourceLocation id = deckState.getBlock().getRegistryName();
-        tag.setString("Block", id == null ? "minecraft:planks" : id.toString()); // by name, not numeric id
-        tag.setInteger("Meta", deckState.getBlock().getMetaFromState(deckState));
+        tag.setTag("Structure", structure.writeNBT(withTiles));
         NBTTagCompound p = new NBTTagCompound();
         p.setDouble("SX", path.start.x);
         p.setDouble("SY", path.start.y);
@@ -261,8 +265,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     @Override
     public void writeSpawnData(ByteBuf buf) {
+        // Blocks only, no chest contents. 32x32x32 is about 33 KB, far below the packet limit.
         NBTTagCompound tag = new NBTTagCompound();
-        writeEntityToNBT(tag);
+        write(tag, false);
         ByteBufUtils.writeTag(buf, tag);
     }
 

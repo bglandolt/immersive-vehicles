@@ -12,8 +12,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Moving-structure engine. Stage 1: one 5x5 platform that moves back and forth, which players and
- * mobs can stand, walk, jump and fight on. No coremod, no mixins: everything goes through Forge events.
+ * Moving-structure engine: structures made of any blocks move back and forth, and players and mobs
+ * can stand, walk, jump and fight on them. Stages are in PLAN.md. No coremod, no mixins: everything
+ * goes through Forge events.
  *
  * MODID and NAME are working names; see AUDIT.md "Decisions for you".
  */
@@ -22,7 +23,7 @@ import org.apache.logging.log4j.Logger;
 public class ImmersiveVehicles {
     public static final String MODID = "immersivevehicles";
     public static final String NAME = "Immersive Vehicles (working name)";
-    public static final String VERSION = "0.2.0-stage1b";
+    public static final String VERSION = "0.3.0-stage2";
 
     public static final Logger LOG = LogManager.getLogger(MODID);
 
