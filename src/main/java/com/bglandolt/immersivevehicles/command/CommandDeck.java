@@ -185,6 +185,11 @@ public class CommandDeck extends CommandBase {
         Vec3 o = deck.getOrigin();
         BlockPos at = new BlockPos(Math.round(o.x), Math.round(o.y), Math.round(o.z));
         BlockStructure s = deck.getStructure();
+        if (s.hiddenCount() > 0) {
+            // They exist only in the structure's save: put back as blocks, they would be gone for good.
+            throw new CommandException(String.format("Can't place it: %d of its blocks come from a mod that isn't installed "
+                    + "and would be lost. It keeps them while it moves; reinstall that mod to place it.", s.hiddenCount()));
+        }
         BlockPos blocked = s.findObstruction(world, at);
         if (blocked != null) {
             throw new CommandException(String.format("Can't place it: something is in the way at %d %d %d.",

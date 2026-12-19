@@ -4,6 +4,7 @@ import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.BlockGrid;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.HiddenCells;
 import com.bglandolt.immersivevehicles.core.LedgerRules;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBed;
@@ -31,6 +32,7 @@ import net.minecraftforge.fluids.IFluidBlock;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +43,8 @@ import java.util.Map;
  * blocks can be put back exactly. Block (0,0,0) sits at the vehicle's origin.
  *
  * Saved by block registry name + meta, never numeric ids, so saves survive mod changes. Blocks
- * from a mod that is no longer installed load as air.
+ * from a mod that is no longer installed load as air, but their name, meta and tile entity data
+ * are kept and written back on every save ({@link HiddenCells}), so they return with the mod.
  */
 public final class BlockStructure {
     /** setBlockState flags: send to clients (2) and don't trigger observers (16); no neighbour updates. */
@@ -50,12 +53,26 @@ public final class BlockStructure {
     private final BlockGrid grid;
     private final List<IBlockState> palette; // palette number n is palette.get(n - 1)
     private final Map<Integer, NBTTagCompound> tiles; // grid index -> tile entity NBT (server only)
+    /** Palette number -> its saved entry (Name, Meta), for blocks this game doesn't know. */
+    private final Map<Integer, NBTTagCompound> unknownPalette;
+    /** Grid index -> palette number, for cells of those blocks (empty in {@link #grid}). */
+    private final Map<Integer, Integer> hidden;
 
     public BlockStructure(BlockGrid grid, List<IBlockState> palette, Map<Integer, NBTTagCompound> tiles) {
+        this(grid, palette, tiles, Collections.emptyMap(), Collections.emptyMap());
+    }
+
+    private BlockStructure(BlockGrid grid, List<IBlockState> palette, Map<Integer, NBTTagCompound> tiles,
+                           Map<Integer, NBTTagCompound> unknownPalette, Map<Integer, Integer> hidden) {
         this.grid = grid;
         this.palette = palette;
         this.tiles = tiles;
+        this.unknownPalette = unknownPalette;
+        this.hidden = hidden;
     }
+
+    /** Blocks from a mod that isn't installed: kept in saves, left out of the world. */
+    public int hiddenCount() { return hidden.size(); }
 
     /** Stage 1's flat floor, as a structure. */
     public static BlockStructure flat(int sizeX, int sizeZ, IBlockState state) {
@@ -505,7 +522,13 @@ public final class BlockStructure {
         tag.setInteger("SizeY", grid.sizeY);
         tag.setInteger("SizeZ", grid.sizeZ);
         NBTTagList pal = new NBTTagList();
-        for (IBlockState s : palette) {
+        for (int n = 1; n <= palette.size(); n++) {
+            NBTTagCompound raw = unknownPalette.get(n);
+            if (raw != null) { // a block this game doesn't know: written back as it was read
+                pal.appendTag(raw.copy());
+                continue;
+            }
+            IBlockState s = palette.get(n - 1);
             NBTTagCompound e = new NBTTagCompound();
             ResourceLocation id = s.getBlock().getRegistryName();
             e.setString("Name", id == null ? "minecraft:air" : id.toString());
@@ -513,7 +536,7 @@ public final class BlockStructure {
             pal.appendTag(e);
         }
         tag.setTag("Palette", pal);
-        int[] cells = grid.cells();
+        int[] cells = HiddenCells.merge(grid.cells(), hidden);
         if (palette.size() < 256) {
             byte[] b = new byte[cells.length];
             for (int i = 0; i < cells.length; i++) b[i] = (byte) cells[i];
@@ -548,13 +571,24 @@ public final class BlockStructure {
             }
             NBTTagList pal = tag.getTagList("Palette", Constants.NBT.TAG_COMPOUND);
             List<IBlockState> palette = new ArrayList<>();
+            Map<Integer, NBTTagCompound> unknownPalette = new HashMap<>();
+            boolean[] known = new boolean[pal.tagCount()];
             for (int i = 0; i < pal.tagCount(); i++) {
                 NBTTagCompound e = pal.getCompoundTagAt(i);
                 Block block = Block.getBlockFromName(e.getString("Name"));
+                if (block == null) unknownPalette.put(i + 1, e.copy()); // its mod isn't installed: keep the entry
                 palette.add(block == null ? Blocks.AIR.getDefaultState() : block.getStateFromMeta(e.getInteger("Meta")));
+                known[i] = block != null;
             }
+            Map<Integer, Integer> hidden = HiddenCells.split(cells, known);
             for (int i = 0; i < cells.length; i++) {
-                if (cells[i] > palette.size() || (cells[i] > 0 && palette.get(cells[i] - 1).getBlock() == Blocks.AIR)) cells[i] = 0;
+                if (cells[i] > 0 && palette.get(cells[i] - 1).getBlock() == Blocks.AIR) cells[i] = 0; // saved air
+            }
+            if (!hidden.isEmpty()) {
+                StringBuilder names = new StringBuilder();
+                for (NBTTagCompound e : unknownPalette.values()) names.append(names.length() == 0 ? "" : ", ").append(e.getString("Name"));
+                ImmersiveVehicles.LOG.warn("A moving structure holds {} blocks this game doesn't know ({}). They are kept in its "
+                        + "save and come back if their mod does, but it moves without them.", hidden.size(), names);
             }
             Map<Integer, NBTTagCompound> tiles = new HashMap<>();
             NBTTagList list = tag.getTagList("Tiles", Constants.NBT.TAG_COMPOUND);
@@ -562,7 +596,8 @@ public final class BlockStructure {
                 NBTTagCompound t = list.getCompoundTagAt(i);
                 tiles.put(t.getInteger("Index"), t.getCompoundTag("Data"));
             }
-            return new BlockStructure(new BlockGrid(g.sizeX, g.sizeY, g.sizeZ, cells), palette, tiles);
+            return new BlockStructure(new BlockGrid(g.sizeX, g.sizeY, g.sizeZ, cells), palette, tiles,
+                    unknownPalette.isEmpty() ? Collections.emptyMap() : unknownPalette, hidden);
         } catch (RuntimeException e) {
             ImmersiveVehicles.LOG.error("Could not read a moving structure's blocks", e);
             return null;
