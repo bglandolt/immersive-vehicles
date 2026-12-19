@@ -24,9 +24,10 @@ test one at a time (git log; git checkout <commit>).
   test classes under src/test. Compiled with javac --release 8, all JUnit
   tests pass (count in section 4).
   This code has no Minecraft imports.
-- NOT COMPILED: everything else (entity, deck, client, command, the mod class).
-  This environment can't reach Forge's maven, so it was written against my
-  knowledge of the 1.12.2 API (mappings snapshot_20171003-1.12, as the other mods). Expect a handful of name fixes.
+- NOT COMPILED HERE: everything else (entity, deck, client, command, the mod class).
+  This environment can't reach Forge's maven. A real Forge build of PR #5's head
+  (8c69c24, 74 tests) passed on Dec 19; this branch's head, with PR #2's toolchain
+  merged in, still needs its own Forge build.
 - NOT RUN IN-GAME AT ALL. Nothing here proves players or mobs can stand on the
   deck in Minecraft. Only the maths is proven.
 
@@ -117,6 +118,10 @@ core/      pure maths, no Minecraft. Tested.
   LedgerDriver  review item 3: the order of steps for every command and repair
   TerrainCollision  review item 4: may the next step go (terrain, riders,
                 other structures), and the turn-back / wait rule
+  HiddenCells   blocks from a removed mod, kept in the save (PR #4 problem 3)
+  SaveBudget    largest save a structure may have (PR #4 problem 4)
+  DeckPresence  when a structure is solid for everyone else (PR #5)
+  RebuildSpot   where a crash rebuild puts a structure (rebuild spot)
 deck/      Forge glue: collision event, per-tick carrying, registry of decks,
            RiderSyncServer (stage 1b, item 2), McTerrain (item 4: reads
            loaded chunks only)
@@ -136,8 +141,9 @@ How it works in one paragraph: the deck's boxes are added to vanilla
 collision through GetCollisionBoxesEvent, so entities walk on it with vanilla
 code. At the end of every tick (server world tick and client tick), each deck
 moves to its next position and carries what's on it. The client carries its
-own player, the server carries mobs and items and never moves players (1.12
-players are client-authoritative). See AUDIT.md section 6.
+own player, the server carries mobs and items and never carries players (1.12
+players are client-authoritative; it only puts back a player who fails the
+review item 2 check, below). See AUDIT.md section 6.
 
 Stage 1b, rider sync: without it, other players and mobs on a moving deck
 trail behind it on your screen by your ping. Now, every tick a deck has
@@ -314,7 +320,7 @@ stop at terrain (item 4), but tests a-h assume nothing is in the way.
                                    you face at 0.1 blocks/tick, pauses, returns
   /ivdeck spawn 16 0.3             faster
   /ivdeck spawn 8 0.1 up           elevator
-  /ivdeck clear confirm            removes all decks in the world
+  /ivdeck clear confirm            removes all loaded decks in the world
 
 Single player first, then a dedicated server with allow-flight=false:
   a. Stand still while it moves and pauses. Pass: no sliding, no jitter.
@@ -388,7 +394,7 @@ Single player first, then a dedicated server with allow-flight=false:
       nothing about "moved out of a moving structure" in the server log.
       If honest players get pulled back, note the deck speed and ping; the
       tolerances are in core/PlayerDeckCheck (TOLERANCE) and
-      deck/RiderSyncServer (PAIR_DISTANCE, MAX_LAG_TICKS).
+      core/RiderCheck (PAIR_DISTANCE, MAX_LAG_TICKS).
   t.  Cheat test, if you have a client with noclip or a "phase" mod: walk
       into the hull of a moving structure and through its glass. Pass: you
       are put back outside it, and the log warns after 5 tries.
@@ -534,7 +540,7 @@ Report what fails with the mode, speed and what you saw.
   report, about one round trip behind.
 - Stage 3: entities saved inside a .rcst (item frames, armour stands, mobs)
   are not spawned. Spawned in front of you, a structure can overlap terrain
-  (it passes through terrain anyway).
+  (terrain it already overlaps doesn't stop it, item 4).
 - No step sounds on the deck. Ridden horses/boats on a deck aren't handled.
   Arrows aren't carried. No rotation yet.
 

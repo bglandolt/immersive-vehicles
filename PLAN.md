@@ -1,6 +1,6 @@
 # Plan: from a walkable platform to a sailing .rcst ship
 
-Written Dec 17, 2026. Plan only: nothing here is built yet except stage 1.
+Written Dec 17, 2026. Plan only: nothing here is built yet except stages 1, 1b, 2 and 3, and part of stage 8 (marked in the table).
 
 ## Main goal (from the user)
 
@@ -35,7 +35,7 @@ Researched from Recurrent Complex's 1.12 source (Ivorforce/RecurrentComplex, bra
                                      ──▶ saved with the vehicle entity
 ```
 
-The deck we have today is a "structure" of 25 plank blocks. Stage 2 generalises it to any block grid. The .rcst reader is then just one more way to fill that grid, next to "build it in the world and assemble it".
+The first deck was a "structure" of 25 plank blocks. Stage 2 generalised it to any block grid (`BlockStructure`). The .rcst reader is just one more way to fill that grid, next to "build it in the world and assemble it".
 
 ## Stages
 
@@ -43,16 +43,16 @@ Each stage ends with something you can test in-game. Later stages may change as 
 
 | # | Stage | What you can do at the end | Main risk |
 |---|---|---|---|
-| 1 | **Walkable moving platform** (built, not yet compiled or tested in-game) | Two players and a guard walk, jump and fight on a 5x5 deck moving on a fixed route | First compile and in-game test on your PC |
-| 1b | Riders synced relative to the deck (built Dec 18, not yet compiled) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
-| 2 | **Any block shape** (built Dec 18, not yet compiled; written fresh, no MovingWorld code) | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
-| 3 | **Load a .rcst file** (built Dec 18, not yet compiled; reader tested on 187 real .rcst files) | `/ivdeck load <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
+| 1 | **Walkable moving platform** (built and compiled, not yet tested in game) | Two players and a guard walk, jump and fight on a 5x5 deck moving on a fixed route | First compile and in-game test on your PC |
+| 1b | Riders synced relative to the deck (built Dec 18, compiled, not yet tested in game) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
+| 2 | **Any block shape** (built Dec 18, compiled, not yet tested in game; written fresh, no MovingWorld code) | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
+| 3 | **Load a .rcst file** (built Dec 18, compiled, not yet tested in game; reader tested on 187 real .rcst files) | `/ivdeck load <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
 | 4 | **Turning (yaw)** | The structure turns while people stand on it. Riders turn with it, and the camera turns smoothly | Vanilla collision only knows boxes that are square to the world. Needs a design spike (see below) |
 | 5 | **Steering and sailing** | Use the captain's wheel block to steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
 | 6 | **Floating and rocking** | A boat sits at the waterline, bobs and rocks with waves, and people stay standing | Tilted floors don't exist in vanilla collision (see below) |
 | 7 | **Airships** | Balloon or lift blocks give lift; rise, sink and sail in the air | Mostly stage 5 and 6 work reused |
 | 7b | **Crashing** | Fly a blimp into the ground or a hill hard enough and it explodes like TNT where it hits | Deciding what the explosion breaks, and what's left of the blimp (see below) |
-| 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
+| 8 | **Saving and safety** (partly built Dec 18-19, not yet run in game: crash-safe ledger and backups, size limit; chunk loading while crewed not built) | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
 
 Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
 

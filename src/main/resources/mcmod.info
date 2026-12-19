@@ -2,7 +2,7 @@
   {
     "modid": "immersivevehicles",
     "name": "Immersive Vehicles (working name)",
-    "description": "Moving-structure engine for airships, ships, ferries and platforms. Stage 1 prototype: a moving 5x5 platform.",
+    "description": "Moving-structure engine for airships, ships, ferries and platforms. Development build: moving structures of any block shape, assembled in the world or loaded from Recurrent Complex .rcst files, that players and mobs can stand and walk on.",
     "version": "${version}",
     "mcversion": "${mcversion}",
     "url": "",
