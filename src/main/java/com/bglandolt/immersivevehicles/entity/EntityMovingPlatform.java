@@ -25,6 +25,8 @@ import net.minecraft.util.DamageSource;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.util.ClassInheritanceMultiMap;
+import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.common.util.ITeleporter;
 import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.registry.IEntityAdditionalSpawnData;
@@ -324,7 +326,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     @Override
     public void setDead() {
-        if (!world.isRemote && !isDead && !removedByUs && verified && path != null) {
+        // Vanilla also calls setDead on a copy whose chunk is unloading when the same chunk is read
+        // back in the same tick (WorldServer.canAddEntity). That copy is leaving with its chunk, not
+        // being removed: the copy just read carries on, so the ledger is left alone.
+        if (!world.isRemote && !isDead && !removedByUs && verified && path != null && heldByLoadedChunk(this)) {
             ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
                     + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
             removedByUs = true;
@@ -332,6 +337,15 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             if (ledger != null) ledger.clear(this, "removed by something other than this mod (such as /kill)");
         }
         super.setDead();
+    }
+
+    /** True if a loaded chunk holds this entity (not a copy on its way out with an unloading chunk). */
+    public static boolean heldByLoadedChunk(Entity e) {
+        if (!e.addedToChunk) return false;
+        Chunk c = e.world.getChunkProvider().getLoadedChunk(e.chunkCoordX, e.chunkCoordZ);
+        if (c == null) return false;
+        ClassInheritanceMultiMap<Entity>[] lists = c.getEntityLists();
+        return lists[MathHelper.clamp(e.chunkCoordY, 0, lists.length - 1)].contains(e);
     }
 
     @Override
