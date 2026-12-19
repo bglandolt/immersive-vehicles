@@ -3,7 +3,9 @@ HANDOFF: moving-structure engine (stages 1, 1b, 2, 3, review items 2, 3, 4)
 For the Claude on the user's PC. Written Dec 16, 2026, updated Dec 19, 2026.
 Dec 19: PR #4's chunk-writer fix taken over onto PR #1's code, plus fixes for
 the four smaller problems its review listed (section 5 tests aj-an, section 7
-item g).
+item g). Then PR #5 (mobs and items aboard never fall through) taken over,
+and the crash rebuild now goes where the riders were saved (tests ao-av,
+item h).
 Latest commits: review items 2 (server checks riders, no longer trusts the
 client), 3 (crash-safe ledger v2: no lost or duplicated blocks or chests,
 with fixes from two integration reviews) and 4, first version (structures
@@ -18,7 +20,7 @@ test one at a time (git log; git checkout <commit>).
 - COMPILED AND TESTED HERE: everything under src/main/java/.../core/
   (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders, BlockGrid, NbtReader, RcstReader,
   PlayerDeckCheck, RiderCheck, LedgerRules, LedgerDriver, TerrainCollision,
-  HiddenCells, SaveBudget) and the
+  HiddenCells, SaveBudget, DeckPresence, RebuildSpot) and the
   test classes under src/test. Compiled with javac --release 8, all JUnit
   tests pass (count in section 4).
   This code has no Minecraft imports.
@@ -241,8 +243,8 @@ against the 1-8 block cells it touches. Rotation is not done yet.
 
 4. HEADLESS TESTS (already passing here)
 ----------------------------------------
-Run here on Dec 19: 83 tests, all passing (review items 2, 3 and 4, and the
-four problems from the review of PR #4). One of them reads real
+Run here on Dec 19: 93 tests, all passing (review items 2, 3 and 4, the
+four problems from the review of PR #4, PR #5 and the rebuild spot). One of them reads real
 .rcst files only if the environment variable RCST_SAMPLES names a folder of
 them (it was run here on 187 Recurrent Complex files); otherwise it skips.
 
@@ -296,6 +298,10 @@ the world; an unloaded chunk counts as blocked.
 HiddenCellsTest (problem 3): blocks of an unknown palette entry survive five
 load and save rounds. SaveBudgetTest (problem 4): the size measure matches the
 region file's compression; two structures at the limit fit one chunk.
+AboardEntitiesTest (PR #5): mobs and items on a waiting structure, sunk up to
+a block, or on a structure the world stopped updating, stay on the floor.
+RebuildSpotTest: a structure rebuilt after a crash comes back where it was
+saved with the mobs aboard, not where the ledger was last written.
 
 5. IN-GAME TEST PLAN (the real acceptance test)
 -----------------------------------------------
@@ -464,6 +470,30 @@ Single player first, then a dedicated server with allow-flight=false:
       mixed, named or enchanted items. Pass: refused with its size in KB if
       over 400 KB, nothing changed. A normal 32-block build is accepted.
 
+  PR #5 AND THE REBUILD SPOT (Dec 19), mobs and items aboard:
+  ao. Spawn a structure, put a zombie and a dropped item on it, then block
+      it both ways (or let it wait at an unloaded chunk). Pass: both stay on
+      the floor for a minute.
+  ap. Mobs aboard a long (about 30 block) structure; walk toward and away
+      from the edge of view distance so its far side unloads. Pass: nobody
+      falls through.
+  aq. Save and quit with mobs aboard a moving structure, reload. Pass: no
+      mob below the floor.
+  ar. On an "up" structure, /tp a zombie to the whole-block height just
+      under the floor's top. Pass: it pops back on top.
+  as. A ToroQuest follower sent on an errand returns to an owner standing on
+      a structure in the sky. Pass: it lands on the deck, not inside it.
+  at. Dedicated server, two structures, one's chunk loading next to the
+      other. Pass: neither turns back when the other loads.
+  au. Log: no ConcurrentModificationException when structures load while
+      others move.
+  av. Crash rebuild: zombies on an "up" structure (/ivdeck spawn 16 0.1 up),
+      /save-all, wait 5 seconds, run /ivdeck place on ANOTHER structure,
+      then kill the process before the next autosave and delete nothing.
+      If the first structure comes back via "rebuilt it from its backup"
+      (only when its own chunk save was lost; you may need a few tries, or
+      skip it), Pass: the zombies stand on its floor, not in mid-air.
+
 Report what fails with the mode, speed and what you saw.
 
 6. KNOWN LIMITATIONS (expected, not bugs)
@@ -550,6 +580,14 @@ g) PR #4's fixes and the four smaller problems from its review (Dec 19)
    returns null for a removed mod's block under Forge (test am), and the
    cost of the size check on a full 32-block area (one serialization per
    command).
+
+h) PR #5 and the crash rebuild spot (Dec 19)
+   Proven here: the carry fixes (AboardEntitiesTest, 8 tests) and the
+   rebuild spot choice (RebuildSpotTest).
+   Needs your PC: compile; tests ao-av. That EntityJoinWorldEvent fires for
+   a structure read from a chunk, and that writeEntityToNBT runs for each
+   chunk save of the structure (the rebuild spot hangs on it) are
+   Minecraft-side only.
 
 8. RULES FOR WHOEVER CONTINUES
 ------------------------------
