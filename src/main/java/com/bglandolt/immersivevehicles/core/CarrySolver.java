@@ -17,7 +17,10 @@ import java.util.List;
  * by the deck delta, like a piston push.</li>
  * </ul>
  * After a carry, any overlap with the deck's new boxes is resolved upward (up to {@link #MAX_LIFT}),
- * so a deck rising under an airborne entity catches it instead of swallowing it.
+ * so a deck rising under an airborne entity catches it instead of swallowing it. An entity found
+ * with its feet sunk into the floor (up to {@link #SINK_MAX_LIFT}) is put back on top and counts as
+ * grounded. With the deck standing still (old and new origin the same) this is the hold step:
+ * snap standing entities back onto the floor without moving anyone.
  *
  * Pure maths, no Minecraft classes: the same code runs in the game and in the headless tests.
  */
@@ -83,6 +86,18 @@ public final class CarrySolver {
                 double lift = liftOut(deck, newOrigin, entity.offset(d.x, 0, d.z), Math.abs(d.y));
                 return new Result(Kind.AIRBORNE, d.x, lift, d.z);
             }
+            // Feet sunk into the floor deeper than the standing tolerance: something put it there
+            // (a mob that ticked before the structure was back in the world after a chunk load, or
+            // another mod setting it down at a whole-block height on a structure that isn't at
+            // one). Vanilla collision ignores a box an entity already overlaps, so left alone it
+            // would fall through the floor. Put it back on top, if there's room there.
+            Double sunk = sunkTop(under, entity);
+            if (sunk != null) {
+                double dy = sunk + d.y - entity.minY;
+                if (!overlapsDeeply(deck, newOrigin, entity.offset(d.x, dy, d.z))) {
+                    return new Result(Kind.GROUNDED, d.x, dy, d.z);
+                }
+            }
             // Below or level with the deck but not standing on it: deck passing overhead or beside.
         }
 
@@ -123,6 +138,41 @@ public final class CarrySolver {
             }
         }
         return best;
+    }
+
+    /** Deepest a sunk entity's feet may be in a floor box and still be put back on top: one block. */
+    public static final double SINK_MAX_LIFT = 1.0;
+    /**
+     * A sunk entity must overlap the floor box by at least this much across, both ways, so one merely
+     * pressed against the side of a low wall (overlapping it by rounding) isn't lifted on top of it.
+     */
+    public static final double SINK_MIN_OVERLAP = 0.05;
+
+    /** The top of the highest box the entity's feet are sunk into (see {@link #SINK_MAX_LIFT}), or null. */
+    private static Double sunkTop(List<Box> under, Box entity) {
+        Double best = null;
+        for (Box b : under) {
+            double depth = b.maxY - entity.minY;
+            if (b.minY >= entity.minY || depth <= GROUND_TOL_DOWN || depth > SINK_MAX_LIFT) continue;
+            double ox = Math.min(b.maxX, entity.maxX) - Math.max(b.minX, entity.minX);
+            double oz = Math.min(b.maxZ, entity.maxZ) - Math.max(b.minZ, entity.minZ);
+            if (ox < SINK_MIN_OVERLAP || oz < SINK_MIN_OVERLAP) continue;
+            if (best == null || b.maxY > best) best = b.maxY;
+        }
+        return best;
+    }
+
+    /** True if {@code box} is inside a structure box at {@code origin} by more than rounding. */
+    private static boolean overlapsDeeply(DeckGeometry deck, Vec3 origin, Box box) {
+        List<Box> hits = new java.util.ArrayList<>();
+        deck.collectWorldBoxes(origin, box, hits);
+        for (Box b : hits) {
+            double px = Math.min(box.maxX, b.maxX) - Math.max(box.minX, b.minX);
+            double py = Math.min(box.maxY, b.maxY) - Math.max(box.minY, b.minY);
+            double pz = Math.min(box.maxZ, b.maxZ) - Math.max(box.minZ, b.minZ);
+            if (Math.min(px, Math.min(py, pz)) > UNSTICK_MAX) return true;
+        }
+        return false;
     }
 
     private static boolean isAboveWithin(List<Box> under, Box entity, double height) {
