@@ -190,7 +190,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         }
         List<TerrainCollision.Other> others = new ArrayList<>();
         for (EntityMovingPlatform o : DeckRegistry.get(world)) {
-            if (o == this || o.isDead || o.geometry == null) continue;
+            // A copy the ledger hasn't checked yet (it joined the world this tick) may be a stale
+            // one about to be removed: it mustn't turn this one back.
+            if (o == this || o.isDead || o.geometry == null || !o.isVerified()) continue;
             others.add(new TerrainCollision.Other(o.geometry, o.getOrigin()));
         }
         return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);

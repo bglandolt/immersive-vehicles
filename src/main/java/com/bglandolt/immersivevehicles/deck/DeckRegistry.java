@@ -1,5 +1,6 @@
 package com.bglandolt.immersivevehicles.deck;
 
+import com.bglandolt.immersivevehicles.core.DeckPresence;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import net.minecraft.world.World;
 
@@ -15,6 +16,10 @@ import java.util.WeakHashMap;
  *
  * Client and server worlds get separate maps because in single player both threads run at once and
  * each only ever touches its own map. No locking needed.
+ *
+ * The lists are copy-on-write: adding or dropping a structure makes a new list, so a structure that
+ * joins the world while another part of the mod is going through the list (a chunk loading in the
+ * middle of a tick) can't break that loop.
  */
 public final class DeckRegistry {
     private static final Map<World, List<EntityMovingPlatform>> SERVER = new WeakHashMap<>();
@@ -33,26 +38,37 @@ public final class DeckRegistry {
         return list == null ? Collections.<EntityMovingPlatform>emptyList() : list;
     }
 
-    /** Called by the deck every tick it is updated; cheap for the handful of decks we expect. */
+    /**
+     * Called when the deck joins the world (spawned, or read from a chunk) and every tick it is
+     * updated; cheap for the handful of decks we expect.
+     */
     public static void ensure(EntityMovingPlatform deck) {
         Map<World, List<EntityMovingPlatform>> map = side(deck.world);
         List<EntityMovingPlatform> list = map.get(deck.world);
-        if (list == null) {
-            list = new ArrayList<>(2);
-            map.put(deck.world, list);
-        }
-        if (!list.contains(deck)) list.add(deck);
+        if (list != null && list.contains(deck)) return;
+        List<EntityMovingPlatform> next = list == null ? new ArrayList<>(2) : new ArrayList<>(list);
+        next.add(deck);
+        map.put(deck.world, next);
     }
 
     /**
-     * Drops dead decks and decks the world stopped updating (chunk unloaded). Called from the tick
-     * handler, never from inside the collision hook. A deck that starts updating again re-registers.
+     * Drops dead decks, and decks the world stopped updating that no loaded chunk holds any more
+     * (their chunk unloaded). A deck the world merely isn't updating (near the edge of the loaded
+     * area) stays solid: see {@link DeckPresence}. Called from the tick handler. A deck that starts
+     * updating again re-registers.
      */
     public static void prune(World world) {
         List<EntityMovingPlatform> list = side(world).get(world);
         if (list == null) return;
-        list.removeIf(d -> d.isDead || d.world != world || d.ticksSinceWorldUpdate > 40);
-        if (list.isEmpty()) side(world).remove(world);
+        List<EntityMovingPlatform> next = new ArrayList<>(list.size());
+        for (EntityMovingPlatform d : list) {
+            boolean stale = d.ticksSinceWorldUpdate > DeckPresence.FORGET_AFTER_TICKS;
+            if (DeckPresence.keep(d.isDead, d.world == world, d.ticksSinceWorldUpdate,
+                    stale && EntityMovingPlatform.heldByLoadedChunk(d))) next.add(d);
+        }
+        if (next.size() == list.size()) return;
+        if (next.isEmpty()) side(world).remove(world);
+        else side(world).put(world, next);
     }
 
     /** The world is unloading: forget its decks (they hold the world, so the weak map would keep it). */
