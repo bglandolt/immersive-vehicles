@@ -448,6 +448,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (ledgerId != null) tag.setString("IVLedgerId", ledgerId);
         tag.setInteger("IVGen", ledgerGen);
         tag.setLong("IVAge", age);
+        if (!world.isRemote) {
+            // Saved with its chunk: a crash rebuild goes here, where whoever is aboard was saved too.
+            StructureLedger ledger = StructureLedger.existing(world); // never opens one (a save during shutdown)
+            if (ledger != null) ledger.onEntitySaved(this);
+        }
     }
 
     /** Blocks (with chest contents), path and path tick: what the ledger keeps as a backup. */

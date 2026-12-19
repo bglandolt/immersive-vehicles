@@ -4,6 +4,7 @@ import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.LedgerDriver;
 import com.bglandolt.immersivevehicles.core.LedgerDriver.Area;
 import com.bglandolt.immersivevehicles.core.LedgerRules;
+import com.bglandolt.immersivevehicles.core.RebuildSpot;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
@@ -72,9 +73,12 @@ public final class StructureLedger implements LedgerDriver.Host {
         public final LedgerRules.Entry rules;
         /** Where the blocks were assembled from (null for a loaded file), and where they were last put back. */
         @Nullable public BlockPos sourceOrigin, placedOrigin;
-        /** Entity position and path tick at the last ledger write while loaded: where a rebuild goes. */
-        public double lastX, lastY, lastZ;
-        public long lastPathTick;
+        /**
+         * Entity position and path tick when it was last saved with its chunk: where a rebuild goes,
+         * so it matches the mobs and items aboard, saved with their chunks at the same moment
+         * ({@link RebuildSpot}). Also the chunk to watch for its saved copy.
+         */
+        public final RebuildSpot spot = new RebuildSpot();
         /** Not saved. A new entity waiting to be spawned by a command. */
         @Nullable EntityMovingPlatform pending;
         /** Not saved. The backup's blocks, read when first needed. */
@@ -115,6 +119,12 @@ public final class StructureLedger implements LedgerDriver.Host {
             LEDGERS.put(world, l);
         }
         return l;
+    }
+
+    /** The ledger for a server world if one is open now; never opens one. */
+    @Nullable
+    public static StructureLedger existing(World world) {
+        return world == null || world.isRemote ? null : LEDGERS.get(world);
     }
 
     private static Entry of(LedgerRules.Entry r) { return (Entry) r.host; }
@@ -312,8 +322,6 @@ public final class StructureLedger implements LedgerDriver.Host {
     /** Every 100 server ticks. */
     public void repairAll() {
         for (Entry e : new ArrayList<>(entries.values())) {
-            EntityMovingPlatform live = live(e);
-            if (live != null) noteAt(e, live);
             try {
                 LedgerDriver.repair(this, e.rules);
             } catch (RuntimeException ex) {
@@ -324,7 +332,12 @@ public final class StructureLedger implements LedgerDriver.Host {
 
     /** WorldEvent.Save: an autosave (or /save-all) has just queued every chunk. */
     public void onWorldSave() {
-        for (Entry e : new ArrayList<>(entries.values())) LedgerDriver.autosave(this, e.rules);
+        for (Entry e : new ArrayList<>(entries.values())) {
+            // Every loaded chunk is saved in this same tick, with this structure and whoever is aboard.
+            EntityMovingPlatform live = live(e);
+            if (live != null && live.isVerified()) savedAt(e, live);
+            LedgerDriver.autosave(this, e.rules);
+        }
         try {
             saveLedger();
         } catch (RuntimeException ex) {
@@ -352,17 +365,16 @@ public final class StructureLedger implements LedgerDriver.Host {
     public void saveLedger() {
         NBTTagList list = new NBTTagList();
         for (Entry e : entries.values()) {
-            EntityMovingPlatform live = live(e);
-            if (live != null) noteAt(e, live);
             NBTTagCompound t = new NBTTagCompound();
             t.setUniqueId("Id", e.id);
             t.setString("Rules", e.rules.encode());
             if (e.sourceOrigin != null) t.setLong("Source", e.sourceOrigin.toLong());
             if (e.placedOrigin != null) t.setLong("Placed", e.placedOrigin.toLong());
-            t.setDouble("X", e.lastX);
-            t.setDouble("Y", e.lastY);
-            t.setDouble("Z", e.lastZ);
-            t.setLong("PathTick", e.lastPathTick);
+            t.setDouble("X", e.spot.x);
+            t.setDouble("Y", e.spot.y);
+            t.setDouble("Z", e.spot.z);
+            t.setLong("PathTick", e.spot.pathTick);
+            t.setBoolean("Saved", e.spot.saved);
             list.appendTag(t);
         }
         NBTTagCompound root = new NBTTagCompound();
@@ -406,7 +418,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         }
         NBTTagCompound backup = readBackup(e.id);
         EntityMovingPlatform d = backup == null ? null
-                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.lastPathTick, ledgerId);
+                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.spot.pathTick, ledgerId);
         if (d == null) {
             if (!e.rebuildFailedLogged) {
                 e.rebuildFailedLogged = true;
@@ -501,7 +513,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     @Override
     public boolean loaded(LedgerRules.Entry r, Area a) {
         Entry e = of(r);
-        if (a == Area.ENTITY) return chunkLoaded(MathHelper.floor(e.lastX) >> 4, MathHelper.floor(e.lastZ) >> 4);
+        if (a == Area.ENTITY) return chunkLoaded(MathHelper.floor(e.spot.x) >> 4, MathHelper.floor(e.spot.z) >> 4);
         // Only needed for a repair; skip reading the backup otherwise.
         if (a == Area.SOURCE && !r.needSourceCleanup) return false;
         if (a == Area.PLACED && !(r.needPlacedCleanup || r.needPlaceCheck)) return false;
@@ -518,10 +530,10 @@ public final class StructureLedger implements LedgerDriver.Host {
         Set<Long> keys = new LinkedHashSet<>();
         if (a == Area.ENTITY) {
             EntityMovingPlatform d = live(e);
-            AxisAlignedBB bb = d != null ? d.getEntityBoundingBox() : new AxisAlignedBB(e.lastX, e.lastY, e.lastZ, e.lastX, e.lastY, e.lastZ);
+            AxisAlignedBB bb = d != null ? d.getEntityBoundingBox() : new AxisAlignedBB(e.spot.x, e.spot.y, e.spot.z, e.spot.x, e.spot.y, e.spot.z);
             for (int cx = MathHelper.floor(bb.minX) >> 4; cx <= MathHelper.floor(bb.maxX) >> 4; cx++)
                 for (int cz = MathHelper.floor(bb.minZ) >> 4; cz <= MathHelper.floor(bb.maxZ) >> 4; cz++) keys.add(key(cx, cz));
-            keys.add(key(MathHelper.floor(e.lastX) >> 4, MathHelper.floor(e.lastZ) >> 4));
+            keys.add(key(MathHelper.floor(e.spot.x) >> 4, MathHelper.floor(e.spot.z) >> 4));
         } else {
             BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
             BlockStructure s = structureOf(e);
@@ -553,10 +565,21 @@ public final class StructureLedger implements LedgerDriver.Host {
     }
 
     private void noteAt(Entry e, EntityMovingPlatform d) {
-        e.lastX = d.posX;
-        e.lastY = d.posY;
-        e.lastZ = d.posZ;
-        e.lastPathTick = d.getPathTick();
+        e.spot.made(d.posX, d.posY, d.posZ, d.getPathTick());
+    }
+
+    private static void savedAt(Entry e, EntityMovingPlatform d) {
+        e.spot.entitySaved(d.posX, d.posY, d.posZ, d.getPathTick());
+    }
+
+    /**
+     * The structure entity is being written with its chunk (EntityMovingPlatform.writeEntityToNBT):
+     * remember where, for a rebuild. Only the running copy the ledger knows counts.
+     */
+    public void onEntitySaved(EntityMovingPlatform d) {
+        Entry e = entries.get(d.getUniqueID());
+        if (e == null || d.isDead || !d.isVerified() || d.getLedgerGen() != e.rules.gen) return;
+        savedAt(e, d);
     }
 
     private boolean chunkLoaded(int cx, int cz) {
@@ -650,10 +673,11 @@ public final class StructureLedger implements LedgerDriver.Host {
                 Entry e = new Entry(t.getUniqueId("Id"), LedgerRules.Entry.decode(t.getString("Rules")));
                 if (t.hasKey("Source")) e.sourceOrigin = BlockPos.fromLong(t.getLong("Source"));
                 if (t.hasKey("Placed")) e.placedOrigin = BlockPos.fromLong(t.getLong("Placed"));
-                e.lastX = t.getDouble("X");
-                e.lastY = t.getDouble("Y");
-                e.lastZ = t.getDouble("Z");
-                e.lastPathTick = t.getLong("PathTick");
+                e.spot.x = t.getDouble("X");
+                e.spot.y = t.getDouble("Y");
+                e.spot.z = t.getDouble("Z");
+                e.spot.pathTick = t.getLong("PathTick");
+                e.spot.saved = t.getBoolean("Saved");
                 LedgerRules.afterRestart(e.rules);
                 read.put(e.id, e);
             }
@@ -749,7 +773,7 @@ public final class StructureLedger implements LedgerDriver.Host {
             boolean waiting = r.sourceCleanup > 0 || r.placedCleanup > 0 || r.placeSaves > 0 || r.removedSaves > 0;
             boolean repair = r.needSourceCleanup || r.needPlacedCleanup || r.needPlaceCheck || (r.state == LedgerRules.State.MOVING && !r.seenThisSession);
             out.add(String.format("%s %s gen %d, near %d %d %d%s%s", e.id.toString().substring(0, 8), r.state, r.gen,
-                    (int) e.lastX, (int) e.lastY, (int) e.lastZ, waiting ? ", waiting for saves" : "",
+                    (int) e.spot.x, (int) e.spot.y, (int) e.spot.z, waiting ? ", waiting for saves" : "",
                     repair ? ", repair waiting for its chunks" : ""));
         }
         return out;
