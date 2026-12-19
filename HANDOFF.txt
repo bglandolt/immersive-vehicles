@@ -489,7 +489,7 @@ Single player first, then a dedicated server with allow-flight=false:
       others move.
   av. Crash rebuild: zombies on an "up" structure (/ivdeck spawn 16 0.1 up),
       /save-all, wait 5 seconds, run /ivdeck place on ANOTHER structure,
-      then kill the process before the next autosave and delete nothing.
+      then kill the process before the next autosave.
       If the first structure comes back via "rebuilt it from its backup"
       (only when its own chunk save was lost; you may need a few tries, or
       skip it), Pass: the zombies stand on its floor, not in mid-air.
