@@ -20,18 +20,20 @@ test one at a time (git log; git checkout <commit>).
   This code has no Minecraft imports.
 - NOT COMPILED: everything else (entity, deck, client, command, the mod class).
   This environment can't reach Forge's maven, so it was written against my
-  knowledge of the 1.12.2 / stable_39 API. Expect a handful of name fixes.
+  knowledge of the 1.12.2 API (mappings snapshot_20171003-1.12, as the other mods). Expect a handful of name fixes.
 - NOT RUN IN-GAME AT ALL. Nothing here proves players or mobs can stand on the
   deck in Minecraft. Only the maths is proven.
 
 1. BUILD
 --------
-Needs JDK 8 (ForgeGradle 2.3 will not run on 9+). Set JAVA_HOME to it.
+Same frozen toolchain as the other mods: ForgeGradle 3.0.197, Forge 14.23.5.2860,
+mappings snapshot_20171003-1.12, Gradle 4.9, JDK 8 (set JAVA_HOME to it). Version
+stays 0.0.0-dev until a public release.
 
-  ./gradlew setupDecompWorkspace
   ./gradlew test          (all tests should pass; count in section 4)
   ./gradlew build         (jar in build/libs/)
-  ./gradlew runClient     (or import into the IDE and use its run configs)
+  ./gradlew runClient     (runServer for a dedicated server; or the IDE run configs
+                          from ./gradlew genEclipseRuns / genIntellijRuns)
 
 The wrapper is Gradle 4.9. If the wrapper jar gives trouble, regenerate it with
 any local Gradle: `gradle wrapper --gradle-version 4.9`.
@@ -47,8 +49,8 @@ any local Gradle: `gradle wrapper --gradle-version 4.9`.
 - deck/DeckTicker: World#collidesWithAnyBlock(AxisAlignedBB) and
   Entity#move(MoverType, double, double, double).
 - ModEntities: EntityEntryBuilder.create().entity().id().name().tracker().
-- command/CommandDeck: EnumFacing#getFrontOffsetX/Z (stable_39 name; newer
-  mappings call it getXOffset).
+- command/CommandDeck: EnumFacing#getFrontOffsetX/Z (the snapshot_20171003
+  name; later mappings call it getXOffset).
 - net/ (stage 1b): SimpleNetworkWrapper#registerMessage(handlerClass,
   messageClass, id, Side), sendToAllAround(msg, TargetPoint), sendToServer.
   MessageContext#getServerHandler().player (a field in 1.12.2, not a method).
