@@ -80,6 +80,7 @@ public class DeckEvents {
     @SubscribeEvent
     public void onWorldUnload(WorldEvent.Unload event) {
         if (!event.getWorld().isRemote) StructureLedger.onWorldUnload(event.getWorld());
+        DeckRegistry.forget(event.getWorld()); // both sides: a client world left behind stays in memory otherwise
     }
 
     // ------------------------------------------------------------------ "flying is not enabled" kick

@@ -15,6 +15,7 @@ import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.gen.ChunkProviderServer;
@@ -300,7 +301,10 @@ public final class StructureLedger implements LedgerDriver.Host {
     public static boolean otherCopyLoaded(World world, EntityMovingPlatform reading) {
         if (!(world instanceof WorldServer)) return false;
         Entity other = ((WorldServer) world).getEntityFromUuid(reading.getUniqueID());
-        return other instanceof EntityMovingPlatform && other != reading && !other.isDead;
+        // A copy whose chunk is unloading in this same tick is still listed until the world's entity
+        // update; vanilla swaps it for the copy being read. Only a copy held by a loaded chunk counts.
+        return other instanceof EntityMovingPlatform && other != reading && !other.isDead
+                && EntityMovingPlatform.heldByLoadedChunk(other);
     }
 
     // ------------------------------------------------------------------ repairs and saves
@@ -332,6 +336,10 @@ public final class StructureLedger implements LedgerDriver.Host {
     public static void onWorldUnload(World world) {
         StructureLedger l = LEDGERS.remove(world);
         if (l == null) return;
+        // Forge posts this after the chunks are queued but before the chunk writer has finished
+        // (the world's flush, which waits for it, comes after the event). Wait here, so the checks
+        // below only end once the blocks are really on disk.
+        if (!waitForChunkWriter()) return; // interrupted: leave the checks armed, nothing is lost
         for (Entry e : new ArrayList<>(l.entries.values())) {
             if (LedgerRules.onCleanUnload(e.rules, l.loadedTick(e.rules))) l.dropEntry(e.rules);
         }
@@ -565,6 +573,8 @@ public final class StructureLedger implements LedgerDriver.Host {
      */
     private boolean saveChunksNow(Set<Long> keys) {
         ChunkProviderServer p = world.getChunkProvider();
+        // Nothing may be mid-write when these chunks are queued, or their new data is dropped.
+        if (!waitForChunkWriter()) return false;
         boolean any = false, all = true;
         for (long k : keys) {
             Chunk c = p.getLoadedChunk((int) (k >> 32), (int) k);
@@ -581,15 +591,26 @@ public final class StructureLedger implements LedgerDriver.Host {
                 all = false;
             }
         }
-        if (any) {
-            try {
-                p.chunkLoader.flush();
-            } catch (RuntimeException ex) {
-                ImmersiveVehicles.LOG.error("Could not write chunks right away; the next autosave will.", ex);
-                return false;
-            }
-        }
+        if (any && !waitForChunkWriter()) return false;
         return all;
+    }
+
+    /**
+     * Waits until Minecraft's chunk writer thread has written everything queued. False if the wait
+     * was interrupted. Called before and after a command's chunk saves: in 1.12 a chunk queued
+     * while the writer is busy writing that same chunk (say, right after an autosave) is silently
+     * dropped, and the loader's own flush() can return while the writer thread is still mid-write.
+     * Costs a short pause on the server thread, only after a command or at shutdown.
+     */
+    private static boolean waitForChunkWriter() {
+        try {
+            ThreadedFileIOBase.getThreadedIOInstance().waitForFinish();
+            return true;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            ImmersiveVehicles.LOG.error("Interrupted while waiting for chunks to be written; the next autosave will.", ex);
+            return false;
+        }
     }
 
     /**
