@@ -75,6 +75,8 @@ Vanilla collision only works with boxes that are square to the world. A turned s
 
 Option 1 is the likely winner. Carrying riders while turning follows Immersive Vehicles' idea: swing each rider around the ship's centre and turn their facing by the same amount.
 
+**Dec 19:** the full design for stages 4 and 5 (option 1 chosen, the captain's wheel, first steps and in-game tests) is in `DESIGN_STAGE4_5.md`.
+
 ### Stage 6 design: rocking on waves with people standing
 
 Minecraft water is flat and its collision can't tilt. The proposal:
