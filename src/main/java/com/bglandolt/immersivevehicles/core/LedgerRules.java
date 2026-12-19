@@ -284,13 +284,21 @@ public final class LedgerRules {
      * The next repair to make for this entry now, given which areas are loaded (nothing is ever
      * loaded for it). Call every 100 ticks, repeatedly until NONE. REBUILD counts loaded checks,
      * so it only comes after the entity's chunk has been loaded for a while without it.
+     *
+     * {@code copyLoaded}: a copy of the entity sits in a loaded chunk but hasn't ticked yet (a chunk
+     * at the edge of the loaded area holds entities without ticking them). It isn't rebuilt then:
+     * Minecraft would refuse the rebuilt one (same id), the generation would climb every check, and
+     * once the real copy ticked it would be thrown out as out of date and rebuilt from the backup,
+     * jumping back to where the backup was. The copy is judged when it ticks; only if that removes
+     * it does the count start.
      */
-    public static Task nextTask(Entry e, boolean sourceLoaded, boolean placedLoaded, boolean knownChunkLoaded) {
+    public static Task nextTask(Entry e, boolean sourceLoaded, boolean placedLoaded, boolean knownChunkLoaded,
+                                boolean copyLoaded) {
         if (e.needSourceCleanup && sourceLoaded) return Task.CLEAN_SOURCE;
         if (e.needPlacedCleanup && placedLoaded) return Task.CLEAN_PLACED;
         if (e.state == State.PLACED && e.needPlaceCheck && placedLoaded) return Task.CHECK_PLACE;
         if (e.state == State.MOVING && !e.seenThisSession) {
-            if (!knownChunkLoaded) {
+            if (!knownChunkLoaded || copyLoaded) {
                 e.loadedChecks = 0;
             } else if (++e.loadedChecks >= LOADED_CHECKS_BEFORE_REBUILD) {
                 return Task.REBUILD;

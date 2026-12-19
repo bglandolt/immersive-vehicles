@@ -4,6 +4,7 @@ import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.RiderCheck;
+import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.net.IVNetwork;
@@ -50,6 +51,7 @@ public final class RiderSyncServer {
             @Override public Vec3 originAt(long tick) { return deck.originAt(tick); }
             @Override public long pathTick() { return deck.getPathTick(); }
             @Override public double speed() { return deck.getSpeed(); }
+            @Override public TerrainCollision.Terrain terrain() { return new McTerrain(deck.world); }
         };
     }
 

@@ -11,9 +11,11 @@ import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetHandlerPlayServer;
+import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.event.entity.living.LivingEvent;
 import net.minecraftforge.event.world.GetCollisionBoxesEvent;
 import net.minecraftforge.event.world.WorldEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
@@ -53,6 +55,22 @@ public class DeckEvents {
         for (Box b : found) event.getCollisionBoxesList().add(McBox.toMc(b));
     }
 
+    /**
+     * A structure is solid from the moment it joins the world (spawned, read back from a chunk, or
+     * sent to a client), not from its first update. Mobs read from the same chunks can tick before
+     * it, and near the edge of the loaded area the world may not update it at all while a mob on
+     * its far end is updated: either way they'd fall through a floor that isn't there yet. The
+     * ledger hasn't checked it yet at this point, so other structures ignore it until it has
+     * (EntityMovingPlatform#checkMove); a stale copy the check removes is solid for a tick at most.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onEntityJoinWorld(EntityJoinWorldEvent event) {
+        Entity e = event.getEntity();
+        if (event.isCanceled() || !(e instanceof EntityMovingPlatform) || e.isDead) return;
+        EntityMovingPlatform deck = (EntityMovingPlatform) e;
+        if (deck.hasPath()) DeckRegistry.ensure(deck);
+    }
+
     // ------------------------------------------------------------------ server tick
 
     @SubscribeEvent
@@ -80,6 +98,7 @@ public class DeckEvents {
     @SubscribeEvent
     public void onWorldUnload(WorldEvent.Unload event) {
         if (!event.getWorld().isRemote) StructureLedger.onWorldUnload(event.getWorld());
+        DeckRegistry.forget(event.getWorld()); // both sides: a client world left behind stays in memory otherwise
     }
 
     // ------------------------------------------------------------------ "flying is not enabled" kick

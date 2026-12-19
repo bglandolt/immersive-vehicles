@@ -25,6 +25,8 @@ import net.minecraft.util.DamageSource;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.util.ClassInheritanceMultiMap;
+import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.common.util.ITeleporter;
 import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.registry.IEntityAdditionalSpawnData;
@@ -188,7 +190,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         }
         List<TerrainCollision.Other> others = new ArrayList<>();
         for (EntityMovingPlatform o : DeckRegistry.get(world)) {
-            if (o == this || o.isDead || o.geometry == null) continue;
+            // A copy the ledger hasn't checked yet (it joined the world this tick) may be a stale
+            // one about to be removed: it mustn't turn this one back.
+            if (o == this || o.isDead || o.geometry == null || !o.isVerified()) continue;
             others.add(new TerrainCollision.Other(o.geometry, o.getOrigin()));
         }
         return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
@@ -324,7 +328,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     @Override
     public void setDead() {
-        if (!world.isRemote && !isDead && !removedByUs && verified && path != null) {
+        // Vanilla also calls setDead on a copy whose chunk is unloading when the same chunk is read
+        // back in the same tick (WorldServer.canAddEntity). That copy is leaving with its chunk, not
+        // being removed: the copy just read carries on, so the ledger is left alone.
+        if (!world.isRemote && !isDead && !removedByUs && verified && path != null && heldByLoadedChunk(this)) {
             ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
                     + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
             removedByUs = true;
@@ -332,6 +339,15 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             if (ledger != null) ledger.clear(this, "removed by something other than this mod (such as /kill)");
         }
         super.setDead();
+    }
+
+    /** True if a loaded chunk holds this entity (not a copy on its way out with an unloading chunk). */
+    public static boolean heldByLoadedChunk(Entity e) {
+        if (!e.addedToChunk) return false;
+        Chunk c = e.world.getChunkProvider().getLoadedChunk(e.chunkCoordX, e.chunkCoordZ);
+        if (c == null) return false;
+        ClassInheritanceMultiMap<Entity>[] lists = c.getEntityLists();
+        return lists[MathHelper.clamp(e.chunkCoordY, 0, lists.length - 1)].contains(e);
     }
 
     @Override
@@ -432,6 +448,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (ledgerId != null) tag.setString("IVLedgerId", ledgerId);
         tag.setInteger("IVGen", ledgerGen);
         tag.setLong("IVAge", age);
+        if (!world.isRemote) {
+            // Saved with its chunk: a crash rebuild goes here, where whoever is aboard was saved too.
+            StructureLedger ledger = StructureLedger.existing(world); // never opens one (a save during shutdown)
+            if (ledger != null) ledger.onEntitySaved(this);
+        }
     }
 
     /** Blocks (with chest contents), path and path tick: what the ledger keeps as a backup. */
