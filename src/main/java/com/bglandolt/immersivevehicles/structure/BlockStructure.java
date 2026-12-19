@@ -6,6 +6,7 @@ import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.HiddenCells;
 import com.bglandolt.immersivevehicles.core.LedgerRules;
+import com.bglandolt.immersivevehicles.core.SaveBudget;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBed;
 import net.minecraft.block.BlockDirectional;
@@ -19,6 +20,7 @@ import net.minecraft.block.BlockPistonMoving;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.IInventory;
+import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.tileentity.TileEntity;
@@ -555,6 +557,20 @@ public final class BlockStructure {
             tag.setTag("Tiles", list);
         }
         return tag;
+    }
+
+    /**
+     * Compressed size of this structure's save (blocks and chest contents), as the region file
+     * stores it; see {@link SaveBudget}. Serializes the whole structure, so only for commands.
+     */
+    public int savedBytes() {
+        try {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            CompressedStreamTools.write(writeNBT(true), new java.io.DataOutputStream(bytes));
+            return SaveBudget.deflatedSize(bytes.toByteArray());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e); // a byte array can't fail
+        }
     }
 
     @Nullable

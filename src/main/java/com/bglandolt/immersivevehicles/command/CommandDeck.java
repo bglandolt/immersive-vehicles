@@ -3,6 +3,7 @@ package com.bglandolt.immersivevehicles.command;
 import com.bglandolt.immersivevehicles.IVConfig;
 import com.bglandolt.immersivevehicles.core.CarrySolver;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.SaveBudget;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.McBox;
@@ -156,6 +157,7 @@ public class CommandDeck extends CommandBase {
         if (structure == null) throw new CommandException("No blocks found in that area.");
         DeckGeometry geometry = structure.buildGeometry(world);
         if (geometry == null) throw new CommandException("Nothing solid in that area to stand on.");
+        checkSaveSize(structure, "That area");
         BlockPos origin = originOut[0];
 
         Vec3 start = new Vec3(origin.getX(), origin.getY(), origin.getZ());
@@ -174,6 +176,19 @@ public class CommandDeck extends CommandBase {
         if (report.unbreakable > 0) skipped += ", left out " + report.unbreakable + " unbreakable";
         sender.sendMessage(new TextComponentString(String.format("Assembled %d blocks (%dx%dx%d)%s, %s.",
                 structure.blockCount(), structure.sizeX(), structure.sizeY(), structure.sizeZ(), skipped, describe(path))));
+    }
+
+    /**
+     * Refuses a structure whose save wouldn't fit in a chunk (see SaveBudget): Minecraft would
+     * skip that chunk's saves without an error and its chests would go back to an old save.
+     */
+    static void checkSaveSize(BlockStructure s, String what) throws CommandException {
+        int bytes = s.savedBytes();
+        if (!SaveBudget.fits(bytes)) {
+            throw new CommandException(String.format("%s holds too much to save as one moving structure (%d KB of blocks "
+                    + "and chest contents, at most %d KB). Use a smaller area or fewer full chests; nothing was changed.",
+                    what, bytes / 1024, SaveBudget.MAX_STRUCTURE_BYTES / 1024));
+        }
     }
 
     private void place(ICommandSender sender) throws CommandException {
