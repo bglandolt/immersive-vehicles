@@ -538,6 +538,12 @@ public final class StructureLedger implements LedgerDriver.Host {
         return d == null || !d.isVerified() ? null : d.getAge();
     }
 
+    @Override
+    public boolean copyLoaded(LedgerRules.Entry r) {
+        Entity x = world.getEntityFromUuid(of(r).id);
+        return x instanceof EntityMovingPlatform && !x.isDead && EntityMovingPlatform.heldByLoadedChunk(x);
+    }
+
     // ------------------------------------------------------------------ world helpers
 
     @Nullable

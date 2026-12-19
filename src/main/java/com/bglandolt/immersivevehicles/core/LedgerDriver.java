@@ -56,6 +56,8 @@ public final class LedgerDriver {
         boolean flush(Entry e, Area a);
         /** The live entity's age, or null if it isn't loaded. */
         Long loadedTick(Entry e);
+        /** True if a copy of the entity is held by a loaded chunk, ticked yet or not. Never loads one. */
+        boolean copyLoaded(Entry e);
     }
 
     private LedgerDriver() {}
@@ -202,7 +204,8 @@ public final class LedgerDriver {
         int done = 0;
         Entry before;
         for (int guard = 0; guard < 8; guard++) {
-            Task t = LedgerRules.nextTask(e, h.loaded(e, Area.SOURCE), h.loaded(e, Area.PLACED), h.loaded(e, Area.ENTITY));
+            Task t = LedgerRules.nextTask(e, h.loaded(e, Area.SOURCE), h.loaded(e, Area.PLACED), h.loaded(e, Area.ENTITY),
+                    h.copyLoaded(e));
             switch (t) {
                 case NONE:
                     return done;
