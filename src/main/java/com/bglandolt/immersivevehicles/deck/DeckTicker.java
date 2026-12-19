@@ -34,6 +34,7 @@ import java.util.Set;
  * the client and cause rubberbanding. Other players and mobs arrive on the client from the server
  * as usual.</li>
  * </ul>
+ * A deck that may not move this tick still runs the carry, by zero: the hold step (CarrySolver).
  * Server only, before the move: players near the deck are checked against it (RiderSyncServer),
  * and a deck whose next position is in an unloaded chunk waits. Both sides: a deck whose next
  * step would hit terrain or another deck, or carry a rider into terrain, doesn't take it (the
@@ -62,9 +63,14 @@ public final class DeckTicker {
             if (!deck.mayMove()) {
                 // Server: the next chunk isn't loaded (wait at the edge rather than move into it and
                 // be lost, review item 3), or terrain or another structure is in the way both ways
-                // (review item 4). Client: blocked until the server's turn-back arrives. Nothing
-                // moves, so nothing is carried.
+                // (review item 4). Client: blocked until the server's turn-back arrives. The deck
+                // doesn't move, but whoever is aboard still gets the hold step (a carry by zero):
+                // anything whose feet ended up in the floor is put back on top. Without it a mob
+                // that sank a little (it ticked before the deck after a chunk load) kept sinking,
+                // and fell through, for as long as the deck waited.
                 if (!world.isRemote && world.getTotalWorldTime() % 20 == 0) deck.syncNow();
+                Vec3 here = deck.getOrigin();
+                carryAll(world, deck, here, here, localPlayer);
                 continue;
             }
             Vec3 oldO = deck.advance();
