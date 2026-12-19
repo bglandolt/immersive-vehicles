@@ -22,7 +22,7 @@ package com.bglandolt.immersivevehicles.core;
  * owner, if its generation is old (the ledger rebuilt the structure since), if its age is below
  * what the ledger knows was saved, or if a newer copy already ran this session.</li>
  * <li>A missing owner entity is rebuilt from the backup taken when the structure was made.</li>
- * <li>Leftover blocks: until the changes are surely on disk (two autosaves), the ledger remembers
+ * <li>Leftover blocks: until the changes are surely on disk, the ledger remembers
  * that blocks at the assemble source (and at a cancelled place) must not exist; after a restart
  * it removes any that came back. It only removes blocks that match the structure's own.</li>
  * <li>A place that may not have reached disk is checked after a restart: missing blocks are put
@@ -37,7 +37,11 @@ package com.bglandolt.immersivevehicles.core;
 public final class LedgerRules {
     public enum State { MOVING, PLACED, REMOVED }
 
-    /** Autosaves after a change before every chunk it touched is surely on disk. */
+    /**
+     * Autosaves after a change before every chunk it touched is surely on disk, when it couldn't
+     * write them itself right away. Normally it does (see {@link #sourceOnDisk}), and the count is
+     * only a fallback.
+     */
     public static final int PENDING_SAVES = 2;
     /** Unseen checks (100 ticks apart) the entity's chunk must stay loaded before a rebuild. */
     public static final int LOADED_CHECKS_BEFORE_REBUILD = 2;
@@ -235,6 +239,37 @@ public final class LedgerRules {
         e.placeSaves = 0;
         e.placedCleanup = PENDING_SAVES;
         e.needPlacedCleanup = false; // already done in this session
+    }
+
+    /**
+     * Everything a place wrote didn't go in, and taking it back out failed too: the blocks own
+     * the structure now (the ledger already says PLACED), so the repair finishes the place from
+     * the backup in this session rather than leave a half.
+     */
+    public static void placeInterrupted(Entry e) {
+        e.needPlaceCheck = true;
+    }
+
+    /**
+     * The source area's chunks were just written to disk, straight after the blocks were taken
+     * out, with no game tick in between. A crash can no longer bring those blocks back, so the
+     * ledger stops guarding the area at once. Without this, for the next two autosaves (about a
+     * minute) a crash made the repair take out anything players had built there that looked like
+     * the structure's own blocks: a chest they placed, with its contents.
+     */
+    public static void sourceOnDisk(Entry e) {
+        if (!e.needSourceCleanup) e.sourceCleanup = 0;
+    }
+
+    /**
+     * The placed area's chunks were just written to disk, straight after a place (or after taking
+     * a failed one back out, or after a repair there). Same reason: otherwise a crash within the
+     * next minute made the repair redo the place and put back what players had since taken (a
+     * chest they emptied and broke came back full), or take out what they had since built.
+     */
+    public static void placedOnDisk(Entry e) {
+        if (e.state == State.PLACED && !e.needPlaceCheck) e.placeSaves = 0;
+        if (!e.needPlacedCleanup) e.placedCleanup = 0;
     }
 
     /** About to delete the structure on purpose. */

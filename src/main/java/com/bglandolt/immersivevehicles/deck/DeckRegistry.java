@@ -54,4 +54,9 @@ public final class DeckRegistry {
         list.removeIf(d -> d.isDead || d.world != world || d.ticksSinceWorldUpdate > 40);
         if (list.isEmpty()) side(world).remove(world);
     }
+
+    /** The world is unloading: forget its decks (they hold the world, so the weak map would keep it). */
+    public static void forget(World world) {
+        side(world).remove(world);
+    }
 }

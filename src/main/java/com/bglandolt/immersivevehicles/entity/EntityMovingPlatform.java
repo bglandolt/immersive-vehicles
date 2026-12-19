@@ -2,16 +2,20 @@ package com.bglandolt.immersivevehicles.entity;
 
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
 import com.bglandolt.immersivevehicles.deck.McBox;
+import com.bglandolt.immersivevehicles.deck.McTerrain;
 import com.bglandolt.immersivevehicles.deck.RiderSyncServer;
 import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import com.bglandolt.immersivevehicles.structure.StructureLedger;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.network.datasync.DataParameter;
@@ -21,6 +25,8 @@ import net.minecraft.util.DamageSource;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.util.ClassInheritanceMultiMap;
+import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.common.util.ITeleporter;
 import net.minecraftforge.fml.common.network.ByteBufUtils;
 import net.minecraftforge.fml.common.registry.IEntityAdditionalSpawnData;
@@ -28,7 +34,9 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
 import javax.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -153,6 +161,49 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         return world.getChunkProvider().getLoadedChunk(cx, cz) != null;
     }
 
+    /** Server: turns back when blocked, waits when blocked both ways (review item 4). */
+    private final TerrainCollision.Gate gate = new TerrainCollision.Gate();
+
+    /**
+     * Whether the structure may take its next step this tick. Server: the next chunk must be
+     * loaded, and the step must not run it (or a rider it carries) into terrain or another
+     * structure; if it would, it turns back, or waits when blocked both ways. Client: only waits
+     * while blocked, so a rider isn't pushed into a wall before the server's turn-back arrives;
+     * the server decides and syncs.
+     */
+    public boolean mayMove() {
+        if (path == null) return true;
+        if (world.isRemote) return checkMove(false) != TerrainCollision.Result.BLOCKED;
+        if (!canAdvance()) return false;
+        return gate.step(() -> checkMove(true), this::reverse);
+    }
+
+    /** The collision check for the step from where the structure is to its next path tick. */
+    private TerrainCollision.Result checkMove(boolean server) {
+        Vec3 from = getOrigin();
+        Vec3 to = path.positionAt(pathTick + 1);
+        if (from.x == to.x && from.y == to.y && from.z == to.z) return TerrainCollision.Result.CLEAR;
+        List<Box> riders = new ArrayList<>();
+        for (Integer id : attached) {
+            Entity e = world.getEntityByID(id);
+            if (e instanceof EntityLivingBase && !e.isDead && !e.noClip && !e.isRiding()) riders.add(McBox.of(e.getEntityBoundingBox()));
+        }
+        List<TerrainCollision.Other> others = new ArrayList<>();
+        for (EntityMovingPlatform o : DeckRegistry.get(world)) {
+            if (o == this || o.isDead || o.geometry == null) continue;
+            others.add(new TerrainCollision.Other(o.geometry, o.getOrigin()));
+        }
+        return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
+    }
+
+    /** Server: heads the other way from where it is (no jump), and tells clients now. */
+    private void reverse() {
+        long t = path.reverseTick(pathTick);
+        if (t == pathTick) return;
+        pathTick = t;
+        syncNow();
+    }
+
     /** Server, while held: keeps clients from running ahead. */
     public void syncNow() {
         if (!world.isRemote) dataManager.set(SYNC_TICK, (int) (pathTick & 0x7FFFFFFF));
@@ -275,7 +326,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     @Override
     public void setDead() {
-        if (!world.isRemote && !isDead && !removedByUs && verified && path != null) {
+        // Vanilla also calls setDead on a copy whose chunk is unloading when the same chunk is read
+        // back in the same tick (WorldServer.canAddEntity). That copy is leaving with its chunk, not
+        // being removed: the copy just read carries on, so the ledger is left alone.
+        if (!world.isRemote && !isDead && !removedByUs && verified && path != null && heldByLoadedChunk(this)) {
             ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
                     + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
             removedByUs = true;
@@ -283,6 +337,15 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             if (ledger != null) ledger.clear(this, "removed by something other than this mod (such as /kill)");
         }
         super.setDead();
+    }
+
+    /** True if a loaded chunk holds this entity (not a copy on its way out with an unloading chunk). */
+    public static boolean heldByLoadedChunk(Entity e) {
+        if (!e.addedToChunk) return false;
+        Chunk c = e.world.getChunkProvider().getLoadedChunk(e.chunkCoordX, e.chunkCoordZ);
+        if (c == null) return false;
+        ClassInheritanceMultiMap<Entity>[] lists = c.getEntityLists();
+        return lists[MathHelper.clamp(e.chunkCoordY, 0, lists.length - 1)].contains(e);
     }
 
     @Override

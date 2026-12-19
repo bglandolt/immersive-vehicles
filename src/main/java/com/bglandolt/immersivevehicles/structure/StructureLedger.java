@@ -15,6 +15,7 @@ import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.world.storage.ThreadedFileIOBase;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.gen.ChunkProviderServer;
@@ -79,6 +80,8 @@ public final class StructureLedger implements LedgerDriver.Host {
         /** Not saved. The backup's blocks, read when first needed. */
         @Nullable BlockStructure cachedStructure;
         boolean cacheTried, rebuildFailedLogged;
+        /** Not saved. False while a taken-in structure has no backup on disk yet (its write failed). */
+        boolean backupOnDisk = true;
         @Nullable BlockStructure.PlaceResult lastPlace;
 
         Entry(UUID id, LedgerRules.Entry rules) {
@@ -133,13 +136,26 @@ public final class StructureLedger implements LedgerDriver.Host {
             }
         }
         Entry e = newEntry(deck, source);
+        boolean ok;
         try {
-            return LedgerDriver.assemble(this, e.rules);
+            ok = LedgerDriver.assemble(this, e.rules);
         } catch (RuntimeException ex) {
             for (Entry o : dropped) entries.put(o.id, o); // the file still has them
             ImmersiveVehicles.LOG.error("Assembling failed before the world was changed", ex);
             return false;
         }
+        if (!ok && !dropped.isEmpty()) {
+            // Nothing was taken, so those put-back structures still own their blocks. The driver
+            // already wrote the ledger without them: put them back in it, or a crash repair for
+            // them (a half-saved put-back) would never run and their leftover-block guard is gone.
+            for (Entry o : dropped) entries.put(o.id, o);
+            try {
+                saveLedger();
+            } catch (RuntimeException ex) {
+                ImmersiveVehicles.LOG.error("Could not write the ledger back after a refused assemble; the next autosave tries again", ex);
+            }
+        }
+        return ok;
     }
 
     /** /ivdeck spawn and /ivdeck load: a new structure with no blocks in the world. */
@@ -215,9 +231,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         deck.setLedgerId(ledgerId);
         noteAt(e, deck);
         entries.put(e.id, e);
-        NBTTagCompound tag = new NBTTagCompound();
-        deck.writeStructureAndPath(tag);
-        writeAtomically(backupFile(e.id), tag);
+        writeAdoptedBackup(e, deck);
         try {
             saveLedger();
         } catch (RuntimeException ex) {
@@ -263,7 +277,20 @@ public final class StructureLedger implements LedgerDriver.Host {
     /** Every server tick of a verified structure: one map lookup. */
     public void seen(EntityMovingPlatform deck) {
         Entry e = entries.get(deck.getUniqueID());
-        if (e != null) LedgerRules.seen(e.rules, deck.getAge());
+        if (e == null) return;
+        LedgerRules.seen(e.rules, deck.getAge());
+        // Without a backup a crash that lost the entity couldn't rebuild it: keep trying.
+        if (!e.backupOnDisk && deck.getAge() % 100 == 0) writeAdoptedBackup(e, deck);
+    }
+
+    private void writeAdoptedBackup(Entry e, EntityMovingPlatform deck) {
+        NBTTagCompound tag = new NBTTagCompound();
+        deck.writeStructureAndPath(tag);
+        boolean was = e.backupOnDisk;
+        e.backupOnDisk = writeAtomically(backupFile(e.id), tag);
+        if (!e.backupOnDisk && was) {
+            ImmersiveVehicles.LOG.error("Could not write the backup of moving structure {}; trying again every 5 seconds", e.id);
+        }
     }
 
     /**
@@ -274,7 +301,10 @@ public final class StructureLedger implements LedgerDriver.Host {
     public static boolean otherCopyLoaded(World world, EntityMovingPlatform reading) {
         if (!(world instanceof WorldServer)) return false;
         Entity other = ((WorldServer) world).getEntityFromUuid(reading.getUniqueID());
-        return other instanceof EntityMovingPlatform && other != reading && !other.isDead;
+        // A copy whose chunk is unloading in this same tick is still listed until the world's entity
+        // update; vanilla swaps it for the copy being read. Only a copy held by a loaded chunk counts.
+        return other instanceof EntityMovingPlatform && other != reading && !other.isDead
+                && EntityMovingPlatform.heldByLoadedChunk(other);
     }
 
     // ------------------------------------------------------------------ repairs and saves
@@ -306,6 +336,10 @@ public final class StructureLedger implements LedgerDriver.Host {
     public static void onWorldUnload(World world) {
         StructureLedger l = LEDGERS.remove(world);
         if (l == null) return;
+        // Forge posts this after the chunks are queued but before the chunk writer has finished
+        // (the world's flush, which waits for it, comes after the event). Wait here, so the checks
+        // below only end once the blocks are really on disk.
+        if (!waitForChunkWriter()) return; // interrupted: leave the checks armed, nothing is lost
         for (Entry e : new ArrayList<>(l.entries.values())) {
             if (LedgerRules.onCleanUnload(e.rules, l.loadedTick(e.rules))) l.dropEntry(e.rules);
         }
@@ -424,7 +458,9 @@ public final class StructureLedger implements LedgerDriver.Host {
         EntityMovingPlatform d = live(e);
         BlockStructure s = d != null ? d.getStructure() : structureOf(e);
         if (s == null || e.placedOrigin == null) return false;
-        e.lastPlace = s.placeInWorld(world, e.placedOrigin);
+        // Made before the first block, so an undo still knows what was set if a block throws.
+        e.lastPlace = new BlockStructure.PlaceResult();
+        s.placeInWorld(world, e.placedOrigin, e.lastPlace);
         return e.lastPlace.ok();
     }
 
@@ -432,8 +468,11 @@ public final class StructureLedger implements LedgerDriver.Host {
     public void undoPlace(LedgerRules.Entry r) {
         Entry e = of(r);
         BlockStructure s = structureOf(e);
-        if (s != null && e.lastPlace != null) s.undoPlace(world, e.lastPlace);
-        closeStaleContainers(world);
+        try {
+            if (s != null && e.lastPlace != null) s.undoPlace(world, e.lastPlace);
+        } finally {
+            closeStaleContainers(world);
+        }
     }
 
     @Override
@@ -474,7 +513,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     }
 
     @Override
-    public void flush(LedgerRules.Entry r, Area a) {
+    public boolean flush(LedgerRules.Entry r, Area a) {
         Entry e = of(r);
         Set<Long> keys = new LinkedHashSet<>();
         if (a == Area.ENTITY) {
@@ -486,10 +525,10 @@ public final class StructureLedger implements LedgerDriver.Host {
         } else {
             BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
             BlockStructure s = structureOf(e);
-            if (origin == null || s == null) return;
+            if (origin == null || s == null) return false;
             keys.addAll(chunksOf(origin, s));
         }
-        saveChunksNow(keys);
+        return saveChunksNow(keys);
     }
 
     @Override
@@ -530,22 +569,48 @@ public final class StructureLedger implements LedgerDriver.Host {
     /**
      * Saves these chunks (the loaded ones) and waits until the chunk writer has written them, so
      * the change can't be lost with the next crash. Runs only after a command, not every tick.
+     * True only if every one of them was loaded and written.
      */
-    private void saveChunksNow(Set<Long> keys) {
+    private boolean saveChunksNow(Set<Long> keys) {
         ChunkProviderServer p = world.getChunkProvider();
-        boolean any = false;
+        // Nothing may be mid-write when these chunks are queued, or their new data is dropped.
+        if (!waitForChunkWriter()) return false;
+        boolean any = false, all = true;
         for (long k : keys) {
             Chunk c = p.getLoadedChunk((int) (k >> 32), (int) k);
-            if (c == null) continue;
+            if (c == null) {
+                all = false;
+                continue;
+            }
             try {
                 c.setLastSaveTime(world.getTotalWorldTime());
                 p.chunkLoader.saveChunk(world, c);
                 any = true;
             } catch (Exception ex) {
                 ImmersiveVehicles.LOG.error("Could not save chunk {} {} right away; the next autosave will.", c.x, c.z, ex);
+                all = false;
             }
         }
-        if (any) p.chunkLoader.flush();
+        if (any && !waitForChunkWriter()) return false;
+        return all;
+    }
+
+    /**
+     * Waits until Minecraft's chunk writer thread has written everything queued. False if the wait
+     * was interrupted. Called before and after a command's chunk saves: in 1.12 a chunk queued
+     * while the writer is busy writing that same chunk (say, right after an autosave) is silently
+     * dropped, and the loader's own flush() can return while the writer thread is still mid-write.
+     * Costs a short pause on the server thread, only after a command or at shutdown.
+     */
+    private static boolean waitForChunkWriter() {
+        try {
+            ThreadedFileIOBase.getThreadedIOInstance().waitForFinish();
+            return true;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            ImmersiveVehicles.LOG.error("Interrupted while waiting for chunks to be written; the next autosave will.", ex);
+            return false;
+        }
     }
 
     /**

@@ -37,22 +37,31 @@ public final class LedgerDriver {
          * container screen left open on a removed block.
          */
         void removeBlocks(Entry e, Area a);
-        /** Puts the structure's blocks at the placed area. False if something is in the way; what was set stays until {@link #undoPlace}. */
+        /**
+         * Puts the structure's blocks at the placed area. False if something is in the way. What
+         * was set stays until {@link #undoPlace}, also when this throws partway through.
+         */
         boolean placeBlocks(Entry e);
-        /** Takes back what {@link #placeBlocks} set. */
+        /** Takes back what {@link #placeBlocks} set, also after it threw. Throws if it couldn't take everything back. */
         void undoPlace(Entry e);
         PlaceCheck checkPlace(Entry e);
         /** Puts back missing blocks at the placed area from the backup. */
         void fillPlace(Entry e);
         /** True if every chunk of the area is loaded (never loads one). */
         boolean loaded(Entry e, Area a);
-        /** Saves the area's chunks to disk now and waits for the write. */
-        void flush(Entry e, Area a);
+        /**
+         * Saves the area's chunks to disk now and waits for the write. True only if every chunk
+         * of the area was loaded and written.
+         */
+        boolean flush(Entry e, Area a);
         /** The live entity's age, or null if it isn't loaded. */
         Long loadedTick(Entry e);
     }
 
     private LedgerDriver() {}
+
+    /** Off only in a control test, to show what the crash tests catch without {@link #onDisk}. */
+    static boolean trustWrittenChunks = true;
 
     /** Records a new structure: backup first, then the ledger. Nothing in the world has changed yet. */
     public static Entry create(Host h, Entry e) {
@@ -89,9 +98,27 @@ public final class LedgerDriver {
             return false;
         }
         h.removeBlocks(e, Area.SOURCE);
-        h.flush(e, Area.SOURCE);
+        boolean onDisk = h.flush(e, Area.SOURCE);
         h.flush(e, Area.ENTITY);
+        if (onDisk) onDisk(h, e, Area.SOURCE);
         return true;
+    }
+
+    /**
+     * The area's chunks were written straight after the change, with no tick between: the ledger
+     * stops guarding it. If that ledger write fails it keeps guarding it, which is only slower.
+     */
+    private static void onDisk(Host h, Entry e, Area a) {
+        if (!trustWrittenChunks) return;
+        Entry before = e.copy();
+        if (a == Area.SOURCE) LedgerRules.sourceOnDisk(e);
+        else LedgerRules.placedOnDisk(e);
+        if (e.sourceCleanup == before.sourceCleanup && e.placedCleanup == before.placedCleanup && e.placeSaves == before.placeSaves) return;
+        try {
+            record(h, e, before);
+        } catch (RuntimeException ex) {
+            // still guarded, as before
+        }
     }
 
     /** /ivdeck load (a structure file): ledger, then entity. */
@@ -107,23 +134,44 @@ public final class LedgerDriver {
     }
 
     /**
-     * /ivdeck place. The ledger says PLACED before a block is set. If the place is blocked it is
-     * taken back and the ledger says MOVING again, with the vehicle untouched.
+     * /ivdeck place. The ledger says PLACED before a block is set. If the place is blocked, or a
+     * block throws an error partway through, what was set is taken back out and the ledger says
+     * MOVING again, with the vehicle untouched. If even that fails, the vehicle goes and the
+     * repair completes the place from the backup, so the structure is never half here, half
+     * there. An error is passed on after the world is consistent again.
      */
     public static boolean place(Host h, Entry e) {
         Entry before = e.copy();
         LedgerRules.placing(e);
         record(h, e, before);
-        if (h.placeBlocks(e)) {
+        boolean ok;
+        RuntimeException failure = null;
+        try {
+            ok = h.placeBlocks(e);
+        } catch (RuntimeException ex) {
+            ok = false;
+            failure = ex;
+        }
+        if (ok) {
             h.removeEntity(e);
-            h.flush(e, Area.PLACED);
+            boolean onDisk = h.flush(e, Area.PLACED);
             h.flush(e, Area.ENTITY);
+            if (onDisk) onDisk(h, e, Area.PLACED);
             return true;
         }
-        h.undoPlace(e);
+        try {
+            h.undoPlace(e);
+        } catch (RuntimeException ex) {
+            LedgerRules.placeInterrupted(e);
+            h.removeEntity(e);
+            h.flush(e, Area.ENTITY);
+            if (failure != null) ex.addSuppressed(failure);
+            throw ex;
+        }
         LedgerRules.placeUndone(e);
         h.saveLedger();
-        h.flush(e, Area.PLACED);
+        if (h.flush(e, Area.PLACED)) onDisk(h, e, Area.PLACED);
+        if (failure != null) throw failure;
         return false;
     }
 
@@ -163,12 +211,14 @@ public final class LedgerDriver {
                     before = e.copy();
                     LedgerRules.sourceCleaned(e);
                     record(h, e, before); // if this fails the cleanup runs again later: it's safe to repeat
+                    if (h.flush(e, Area.SOURCE)) onDisk(h, e, Area.SOURCE);
                     break;
                 case CLEAN_PLACED:
                     h.removeBlocks(e, Area.PLACED);
                     before = e.copy();
                     LedgerRules.placedCleaned(e);
                     record(h, e, before);
+                    if (h.flush(e, Area.PLACED)) onDisk(h, e, Area.PLACED);
                     break;
                 case CHECK_PLACE: {
                     PlaceCheck c = h.checkPlace(e);
@@ -183,6 +233,7 @@ public final class LedgerDriver {
                         before = e.copy();
                         LedgerRules.placeVerified(e);
                         record(h, e, before);
+                        if (h.flush(e, Area.PLACED)) onDisk(h, e, Area.PLACED);
                     }
                     break;
                 }
