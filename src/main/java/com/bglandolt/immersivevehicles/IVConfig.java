@@ -33,6 +33,22 @@ public final class IVConfig {
     @Config.RangeDouble(min = 0.1, max = 6.0)
     public static double helmTurnRate = 2.0;
 
+    @Config.Comment({"Blocks that lift an airship (its balloon), by registry name. A steered structure is an airship when",
+            "these make up at least liftShare of its blocks."})
+    public static String[] liftBlocks = {"minecraft:wool"};
+
+    @Config.Comment({"Share of an airship's blocks that must be lift blocks (0.2 = one in five)."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double liftShare = 0.2;
+
+    @Config.Comment({"Top speed of an airship at the captain's wheel, in blocks per tick."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double airshipTopSpeed = 0.25;
+
+    @Config.Comment({"How fast an airship rises or sinks at the wheel (jump to rise, sprint key to sink), in blocks per tick."})
+    @Config.RangeDouble(min = 0.01, max = 0.5)
+    public static double airshipClimbSpeed = 0.08;
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}

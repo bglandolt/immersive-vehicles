@@ -205,8 +205,37 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         return helm != null && !helm.wrecked && (afloat || isAirship());
     }
 
-    /** Lifts the structure into the air (stage 7). */
-    public boolean isAirship() { return false; }
+    /** Whether it has enough lift blocks to fly, worked out once per set of blocks. */
+    @Nullable private Boolean airship;
+    @Nullable private BlockStructure airshipOf;
+
+    /**
+     * An airship (stage 7): a steered structure whose lift blocks (a balloon: wool by default,
+     * {@code liftBlocks} in the config) make up at least {@code liftShare} of its blocks. It floats
+     * in the air where it is, holds its height, and is flown from the same captain's wheel as a
+     * boat, with up and down too. Anything else steered is a boat.
+     */
+    public boolean isAirship() {
+        if (helm == null) return false;
+        if (airship == null || airshipOf != structure) {
+            airshipOf = structure;
+            airship = countLift(structure) >= Math.max(1, IVConfig.liftShare * structure.blockCount());
+        }
+        return airship;
+    }
+
+    private static int countLift(BlockStructure s) {
+        java.util.Set<String> names = new java.util.HashSet<>(java.util.Arrays.asList(IVConfig.liftBlocks));
+        int n = 0;
+        for (int y = 0; y < s.sizeY(); y++)
+            for (int z = 0; z < s.sizeZ(); z++)
+                for (int x = 0; x < s.sizeX(); x++) {
+                    net.minecraft.block.state.IBlockState st = s.getState(x, y, z);
+                    if (st.getBlock() == Blocks.AIR || st.getBlock().getRegistryName() == null) continue;
+                    if (names.contains(st.getBlock().getRegistryName().toString())) n++;
+                }
+        return n;
+    }
 
     private void updateAfloat() {
         long now = world.getTotalWorldTime();
@@ -749,6 +778,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     HelmMotion.Params helmParams() {
         double radius = Pose.radius(geometry.localBounds(), getPivot());
         double turn = Math.min(IVConfig.helmTurnRate, Pose.maxTurnRate(radius));
+        if (isAirship()) {
+            double top = IVConfig.airshipTopSpeed;
+            return new HelmMotion.Params(top, top / 30, 0.03, turn, IVConfig.airshipClimbSpeed);
+        }
         double top = IVConfig.boatTopSpeed;
         return new HelmMotion.Params(top, top / 30, 0.03, turn, 0);
     }
@@ -898,6 +931,12 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             int k = d.getHelmsmanId() >= 0 && now - keysTime <= HelmMotion.INPUT_TIMEOUT ? keys : 0;
             Pose next = motion.step(before, k, d.helmParams(), bow());
             if (next.origin.equals3(before.origin) && next.yaw == before.yaw) return before;
+            Box hull = d.geometry.localBounds();
+            if (next.origin.y + hull.minY < 1 || next.origin.y + hull.maxY > d.world.getHeight() - 1) {
+                // An airship at the top or bottom of the world: it stops climbing or sinking there.
+                motion.climbRate = 0;
+                next = next.withOrigin(new Vec3(next.origin.x, before.origin.y, next.origin.z));
+            }
             if (!d.chunkLoadedAt(next.origin)) {
                 // Moving the entity into an unloaded chunk would lose it: wait at the edge.
                 motion.stop();
