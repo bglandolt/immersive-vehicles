@@ -416,6 +416,7 @@ public final class StructureLedger implements LedgerDriver.Host {
             t.setDouble("Y", e.spot.y);
             t.setDouble("Z", e.spot.z);
             t.setLong("PathTick", e.spot.pathTick);
+            if (e.spot.yaw != 0) t.setDouble("Yaw", e.spot.yaw);
             t.setBoolean("Saved", e.spot.saved);
             list.appendTag(t);
         }
@@ -460,7 +461,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         }
         NBTTagCompound backup = readBackup(e.id);
         EntityMovingPlatform d = backup == null ? null
-                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.spot.pathTick, ledgerId);
+                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.spot, ledgerId);
         if (d == null) {
             if (!e.rebuildFailedLogged) {
                 e.rebuildFailedLogged = true;
@@ -607,11 +608,11 @@ public final class StructureLedger implements LedgerDriver.Host {
     }
 
     private void noteAt(Entry e, EntityMovingPlatform d) {
-        e.spot.made(d.posX, d.posY, d.posZ, d.getPathTick());
+        e.spot.made(d.posX, d.posY, d.posZ, d.getYaw(), d.getPathTick());
     }
 
     private static void savedAt(Entry e, EntityMovingPlatform d) {
-        e.spot.entitySaved(d.posX, d.posY, d.posZ, d.getPathTick());
+        e.spot.entitySaved(d.posX, d.posY, d.posZ, d.getYaw(), d.getPathTick());
     }
 
     /**
@@ -719,6 +720,7 @@ public final class StructureLedger implements LedgerDriver.Host {
                 e.spot.y = t.getDouble("Y");
                 e.spot.z = t.getDouble("Z");
                 e.spot.pathTick = t.getLong("PathTick");
+                e.spot.yaw = t.getDouble("Yaw");
                 e.spot.saved = t.getBoolean("Saved");
                 LedgerRules.afterRestart(e.rules);
                 read.put(e.id, e);

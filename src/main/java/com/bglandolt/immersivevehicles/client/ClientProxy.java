@@ -12,6 +12,13 @@ public class ClientProxy extends CommonProxy {
     public void preInit() {
         RenderingRegistry.registerEntityRenderingHandler(EntityMovingPlatform.class, RenderMovingPlatform::new);
         MinecraftForge.EVENT_BUS.register(new ClientDeckEvents());
+        MinecraftForge.EVENT_BUS.register(new HelmClient());
+        HelmClient.register();
+    }
+
+    @Override
+    public void onDeckPose(int deckId, long tick, double x, double y, double z, double yaw) {
+        Minecraft.getMinecraft().addScheduledTask(() -> HelmClient.receivePose(deckId, tick, x, y, z, yaw));
     }
 
     @Override

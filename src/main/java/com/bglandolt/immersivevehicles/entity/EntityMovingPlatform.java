@@ -1,9 +1,15 @@
 package com.bglandolt.immersivevehicles.entity;
 
+import com.bglandolt.immersivevehicles.IVConfig;
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.Box;
+import com.bglandolt.immersivevehicles.core.HelmMotion;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.PoseCarry;
+import com.bglandolt.immersivevehicles.core.PoseHistory;
+import com.bglandolt.immersivevehicles.core.RebuildSpot;
+import com.bglandolt.immersivevehicles.core.RiderCheck;
 import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
@@ -17,6 +23,7 @@ import io.netty.buffer.ByteBuf;
 import net.minecraft.block.Block;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.network.datasync.DataParameter;
@@ -60,12 +67,22 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     private static final DataParameter<Integer> SYNC_TICK =
             EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.VARINT);
+    /** Entity id of the player at the wheel, -1 if nobody (stage 5). */
+    private static final DataParameter<Integer> HELMSMAN =
+            EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.VARINT);
 
     /** How often (ticks) the server re-sends its path tick. */
     private static final int SYNC_INTERVAL = 20;
 
-    private PingPongPath path;
+    /** A structure on a path; null for a steered one (it has a {@link #helm} instead). */
+    @Nullable private PingPongPath path;
+    /**
+     * The structure's own tick. On a path it gives the position; on a steered structure it only
+     * counts up, and names the poses in the helm's history.
+     */
     private long pathTick;
+    /** Stage 5: a structure with a captain's wheel is steered from it instead of following a path. */
+    @Nullable private Helm helm;
     /** Which way the structure faces now, degrees (stage 4); prevYaw is last tick's, for drawing. */
     private double yaw, prevYaw;
     private BlockStructure structure = BlockStructure.flat(5, 5, Blocks.PLANKS.getDefaultState());
@@ -113,8 +130,15 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.pathTick = 0;
         Vec3 p = path.positionAt(0);
         this.yaw = this.prevYaw = path.yawAt(0);
+        if (!Helm.wheels(structure).isEmpty()) {
+            // Stage 5: it has a captain's wheel, so it is steered from it, starting still where it was made.
+            this.path = null;
+            this.yaw = this.prevYaw = 0;
+            this.helm = new Helm(structure);
+        }
         setPosition(p.x, p.y, p.z);
         snapRenderPositions();
+        if (helm != null) helm.history.put(pathTick, getPose());
     }
 
     // ------------------------------------------------------------------ accessors
@@ -136,24 +160,44 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Last tick's facing: drawing turns smoothly from it to {@link #getYaw}. */
     public double getPrevYaw() { return prevYaw; }
 
-    /** Where the structure is, and which way it faces, at a path tick. */
+    /**
+     * Where the structure is, and which way it faces, at a tick: from its path, or for a steered
+     * structure from the poses it held recently (the latest one at or before the tick).
+     */
     public Pose poseAt(long tick) {
         long t = Math.max(0, tick);
+        if (helm != null) {
+            Pose p = helm.history.at(t);
+            return p != null ? p : getPose();
+        }
         return new Pose(path.positionAt(t), path.yawAt(t), getPivot());
     }
+
+    /** Steered from a captain's wheel (stage 5), not following a path. */
+    public boolean isSteered() { return helm != null; }
+
+    @Nullable
+    public Helm getHelm() { return helm; }
+
+    /** Entity id of the player at the wheel, or -1. */
+    public int getHelmsmanId() { return dataManager.get(HELMSMAN); }
 
     /** Bounds in the world now, around the turned hull. */
     public Box worldBounds() { return geometry.worldBounds(getPose()); }
 
-    public boolean hasPath() { return path != null; }
+    /** Has a way to move (a path, or a wheel): a structure that runs. False while its blocks can't be read. */
+    public boolean hasPath() { return path != null || helm != null; }
 
     public long getPathTick() { return pathTick; }
 
     /** Where the structure is (or was, or will be) at a path tick. */
-    public Vec3 originAt(long tick) { return path.positionAt(Math.max(0, tick)); }
+    public Vec3 originAt(long tick) { return poseAt(tick).origin; }
 
-    /** Blocks per tick along its path, 0 if none. */
-    public double getSpeed() { return path == null ? 0 : path.speed; }
+    /** Blocks per tick along its path, or its fastest point's speed when steered; 0 if none. */
+    public double getSpeed() {
+        if (helm != null) return helm.motion.pointSpeed(Pose.radius(geometry.localBounds(), getPivot()));
+        return path == null ? 0 : path.speed;
+    }
 
     public boolean isVerified() { return verified; }
 
@@ -179,7 +223,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     public boolean canAdvance() {
         if (world.isRemote || path == null) return true;
-        Vec3 next = path.positionAt(pathTick + 1);
+        return chunkLoadedAt(path.positionAt(pathTick + 1));
+    }
+
+    private boolean chunkLoadedAt(Vec3 next) {
         int cx = MathHelper.floor(next.x) >> 4, cz = MathHelper.floor(next.z) >> 4;
         if (cx == MathHelper.floor(posX) >> 4 && cz == MathHelper.floor(posZ) >> 4) return true;
         return world.getChunkProvider().getLoadedChunk(cx, cz) != null;
@@ -196,7 +243,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * the server decides and syncs.
      */
     public boolean mayMove() {
-        if (path == null) return true;
+        if (path == null) return true; // steered: the server's step checks the way itself (Helm.step)
         if (world.isRemote) return checkMove(false) != TerrainCollision.Result.BLOCKED;
         if (!canAdvance()) return false;
         return gate.step(() -> checkMove(true), this::reverse);
@@ -204,7 +251,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     /** The collision check for the step from where the structure is to its next path tick. */
     private TerrainCollision.Result checkMove(boolean server) {
-        Pose fromPose = getPose(), toPose = poseAt(pathTick + 1);
+        return checkPoses(getPose(), poseAt(pathTick + 1), server, null);
+    }
+
+    /** The collision check for a step between two poses; {@code hitOut} receives what was hit. */
+    TerrainCollision.Result checkPoses(Pose fromPose, Pose toPose, boolean server, @Nullable Box[] hitOut) {
         Vec3 from = fromPose.origin;
         Vec3 to = toPose.origin;
         if (from.x == to.x && from.y == to.y && from.z == to.z && fromPose.yaw == toPose.yaw) return TerrainCollision.Result.CLEAR;
@@ -222,8 +273,8 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         }
         boolean turned = !fromPose.isUnturned() || !toPose.isUnturned();
         for (TerrainCollision.Other o : others) turned |= !o.pose.isUnturned();
-        if (!turned) return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
-        return TerrainCollision.checkPose(geometry, fromPose, toPose, riders, others, new McTerrain(world), server, null);
+        if (!turned && hitOut == null) return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
+        return TerrainCollision.checkPose(geometry, fromPose, toPose, riders, others, new McTerrain(world), server, hitOut);
     }
 
     /** Server: heads the other way from where it is (no jump), and tells clients now. */
@@ -248,9 +299,16 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public Pose advance() {
         Pose before = getPose();
         Vec3 old = before.origin;
-        pathTick++;
-        Vec3 next = path.positionAt(pathTick);
-        yaw = path.yawAt(pathTick);
+        Vec3 next;
+        if (helm != null) {
+            Pose to = world.isRemote ? helm.playBack(this) : helm.step(this, before);
+            next = to.origin;
+            yaw = to.yaw;
+        } else {
+            pathTick++;
+            next = path.positionAt(pathTick);
+            yaw = path.yawAt(pathTick);
+        }
         // Rendering interpolates lastTickPos -> pos; the world set lastTickPos at the start of this
         // tick, before we moved, so it already holds the old position. Keep prevPos in step too.
         this.prevPosX = old.x;
@@ -260,6 +318,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.lastTickPosY = old.y;
         this.lastTickPosZ = old.z;
         setPosition(next.x, next.y, next.z);
+        if (helm != null) {
+            if (!world.isRemote) helm.afterStep(this, before);
+            return before;
+        }
         if (!world.isRemote && pathTick % SYNC_INTERVAL == 0) {
             dataManager.set(SYNC_TICK, (int) (pathTick & 0x7FFFFFFF));
         }
@@ -269,7 +331,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     @Override
     public void onUpdate() {
         // No super.onUpdate(): no fire, water, portal or fall handling for a structure.
-        if (path == null) {
+        if (!hasPath()) {
             if (unreadable != null) {
                 if (!warnedUnreadable && !world.isRemote) {
                     warnedUnreadable = true;
@@ -327,7 +389,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     @Override
     public void notifyDataManagerChange(DataParameter<?> key) {
         super.notifyDataManagerChange(key);
-        if (world.isRemote && SYNC_TICK.equals(key)) {
+        if (world.isRemote && SYNC_TICK.equals(key) && path != null) {
             long server = dataManager.get(SYNC_TICK);
             long mine = pathTick & 0x7FFFFFFFL;
             long diff = server - mine;
@@ -346,6 +408,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     @Override
     protected void entityInit() {
         dataManager.register(SYNC_TICK, 0);
+        dataManager.register(HELMSMAN, -1);
     }
 
     /** Structures don't change dimension (a lost copy in a dimension the ledger isn't watching). */
@@ -364,7 +427,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         // Vanilla also calls setDead on a copy whose chunk is unloading when the same chunk is read
         // back in the same tick (WorldServer.canAddEntity). That copy is leaving with its chunk, not
         // being removed: the copy just read carries on, so the ledger is left alone.
-        if (!world.isRemote && !isDead && !removedByUs && verified && path != null && heldByLoadedChunk(this)) {
+        if (!world.isRemote && !isDead && !removedByUs && verified && hasPath() && heldByLoadedChunk(this)) {
             ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
                     + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
             removedByUs = true;
@@ -452,12 +515,29 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             // Nothing solid left (blocks from a removed mod, or damaged data). Keep the data as it
             // is, so nothing is lost if the mod comes back; the structure stays still and inert.
             path = null;
+            helm = null;
             if (!world.isRemote) unreadable = tag.copy();
             return;
         }
         unreadable = null;
         structure = read;
         geometry = g;
+        if (tag.hasKey("Helm") || !Helm.wheels(read).isEmpty()) {
+            // Steered (stage 5): saved where it was and which way it faced; it comes back still, with
+            // nobody at the wheel.
+            path = null;
+            helm = new Helm(read);
+            NBTTagCompound h = tag.getCompoundTag("Helm");
+            pathTick = tag.getLong("PathTick");
+            yaw = prevYaw = h.getDouble("Yaw");
+            helm.wrecked = h.getBoolean("Wrecked");
+            setPosition(h.getDouble("X"), h.getDouble("Y"), h.getDouble("Z"));
+            snapRenderPositions();
+            helm.history.clear();
+            helm.history.put(pathTick, getPose());
+            return;
+        }
+        helm = null;
         NBTTagCompound p = tag.getCompoundTag("Path");
         path = new PingPongPath(
                 new Vec3(p.getDouble("SX"), p.getDouble("SY"), p.getDouble("SZ")),
@@ -492,7 +572,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Blocks (with chest contents), path and path tick: what the ledger keeps as a backup. */
     public void writeStructureAndPath(NBTTagCompound tag) {
         if (unreadable != null) {
-            for (String key : new String[]{"Structure", "Path", "PathTick", "Block", "Meta", "SizeX", "SizeZ"}) {
+            for (String key : new String[]{"Structure", "Path", "Helm", "PathTick", "Block", "Meta", "SizeX", "SizeZ"}) {
                 if (unreadable.hasKey(key)) tag.setTag(key, unreadable.getTag(key).copy());
             }
             return;
@@ -505,11 +585,12 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * the ledger gives it, at the path tick it last saw. Null if the backup has no usable blocks.
      */
     @Nullable
-    public static EntityMovingPlatform fromBackup(World world, NBTTagCompound backup, UUID id, int gen, long age, long pathTick,
+    public static EntityMovingPlatform fromBackup(World world, NBTTagCompound backup, UUID id, int gen, long age, RebuildSpot spot,
                                                   String ledgerId) {
+        long pathTick = spot.pathTick;
         EntityMovingPlatform e = new EntityMovingPlatform(world);
         e.readEntityFromNBT(backup);
-        if (e.path == null) return null;
+        if (!e.hasPath()) return null;
         int turned = backup.getInteger("Turned");
         if (turned != 0) {
             // A backup written for a turned place that didn't finish (StructureLedger.placeTurned):
@@ -519,12 +600,25 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             if (g == null) return null;
             e.structure = back;
             e.geometry = g;
+            if (e.helm != null) e.helm = new Helm(back);
         }
         e.setUniqueId(id);
         e.ledgerId = ledgerId;
         e.ledgerGen = gen;
         e.age = age;
         e.pathTick = pathTick;
+        if (e.helm != null) {
+            // Steered: where its chunk last saved it, facing the way it faced then, with whoever
+            // was aboard (saved with their chunks at the same moment). Still, nobody at the wheel.
+            boolean wrecked = e.helm.wrecked;
+            e.helm = new Helm(e.structure);
+            e.helm.wrecked = wrecked;
+            e.yaw = e.prevYaw = spot.yaw;
+            e.setPosition(spot.x, spot.y, spot.z);
+            e.snapRenderPositions();
+            e.helm.history.put(pathTick, e.getPose());
+            return e;
+        }
         e.yaw = e.prevYaw = e.path.yawAt(pathTick);
         Vec3 p = e.path.positionAt(pathTick);
         e.setPosition(p.x, p.y, p.z);
@@ -533,8 +627,19 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     }
 
     private void write(NBTTagCompound tag, boolean withTiles) {
-        if (path == null) return;
+        if (!hasPath()) return;
         tag.setTag("Structure", structure.writeNBT(withTiles));
+        if (helm != null) {
+            NBTTagCompound h = new NBTTagCompound();
+            h.setDouble("X", posX);
+            h.setDouble("Y", posY);
+            h.setDouble("Z", posZ);
+            h.setDouble("Yaw", yaw);
+            if (helm.wrecked) h.setBoolean("Wrecked", true);
+            tag.setTag("Helm", h);
+            tag.setLong("PathTick", pathTick);
+            return;
+        }
         NBTTagCompound p = new NBTTagCompound();
         p.setDouble("SX", path.start.x);
         p.setDouble("SY", path.start.y);
@@ -561,6 +666,224 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     @Override
     public void readSpawnData(ByteBuf buf) {
         NBTTagCompound tag = ByteBufUtils.readTag(buf);
-        if (tag != null && tag.hasKey("Path")) readEntityFromNBT(tag);
+        if (tag != null && (tag.hasKey("Path") || tag.hasKey("Helm"))) readEntityFromNBT(tag);
+    }
+
+    // ------------------------------------------------------------------ the captain's wheel (stage 5)
+
+    /** How this structure handles at the wheel. */
+    HelmMotion.Params helmParams() {
+        double radius = Pose.radius(geometry.localBounds(), getPivot());
+        double turn = Math.min(IVConfig.helmTurnRate, Pose.maxTurnRate(radius));
+        double top = IVConfig.boatTopSpeed;
+        return new HelmMotion.Params(top, top / 30, 0.03, turn, 0);
+    }
+
+    /**
+     * A player asks to take the wheel at deck-local cell (x, y, z). Server. Taken only if this is a
+     * steered structure the ledger has checked, that cell is a captain's wheel, the player is on
+     * the structure and within reach of it in its current frame, and nobody else holds a wheel here.
+     * Nothing is sent back as text: the player's client sees itself as the helmsman (synced data).
+     */
+    public void helmTake(EntityPlayerMP player, int x, int y, int z) {
+        if (helm == null || !verified || isDead || helm.wrecked) return;
+        int held = helm.wheelAt(x, y, z);
+        if (held < 0) return;
+        int current = getHelmsmanId();
+        if (current >= 0 && current != player.getEntityId()) {
+            Entity other = world.getEntityByID(current);
+            if (other != null && !other.isDead) return; // someone else is at the wheel
+        }
+        Pose pose = getPose();
+        Vec3 eye = pose.local(new Vec3(player.posX, player.posY + player.getEyeHeight(), player.posZ));
+        double dx = eye.x - (x + 0.5), dy = eye.y - (y + 0.5), dz = eye.z - (z + 0.5);
+        if (dx * dx + dy * dy + dz * dz > Helm.TAKE_REACH * Helm.TAKE_REACH) return;
+        RiderCheck.State st = riders.get(player.getEntityId());
+        boolean onIt = PoseCarry.isOnOrAbove(geometry, pose, McBox.of(player.getEntityBoundingBox()), 2.0)
+                || (st != null && RiderCheck.recentlySupported(st, world.getTotalWorldTime()));
+        if (!onIt) return;
+        helm.heldWheel = held;
+        helm.keys = 0;
+        helm.unsupportedSince = -1;
+        helm.motion.autoYaw = Double.NaN;
+        dataManager.set(HELMSMAN, player.getEntityId());
+    }
+
+    /** The player lets go of the wheel (sneak, or a second right-click on it). Server. */
+    public void helmRelease(EntityPlayerMP player) {
+        if (helm != null && getHelmsmanId() == player.getEntityId()) releaseHelm();
+    }
+
+    private void releaseHelm() {
+        dataManager.set(HELMSMAN, -1);
+        if (helm != null) helm.keys = 0; // it coasts, and drag stops it
+    }
+
+    /** The helmsman's keys (HelmMotion bits). Server; only the player at the wheel counts. */
+    public void helmInput(EntityPlayerMP player, int keys) {
+        if (helm == null || getHelmsmanId() != player.getEntityId()) return;
+        helm.keys = keys & 63;
+        helm.keysTime = world.getTotalWorldTime();
+    }
+
+    /**
+     * Server, while placing: a steered structure turns by itself to {@code yaw} (the nearest
+     * quarter turn) and stops, so it can be put back as blocks. Taking the wheel calls it off.
+     */
+    public boolean turnTo(double targetYaw) {
+        if (helm == null || helm.wrecked || getHelmsmanId() >= 0) return false;
+        helm.motion.autoYaw = targetYaw;
+        return true;
+    }
+
+    /** Called by the steered step when its way is blocked: stage 7b's crash goes here. */
+    void onBlocked(Pose from, @Nullable Box hit) {
+    }
+
+    /**
+     * The state of a steered structure (stage 5). On the server: the helm's motion, who holds which
+     * wheel, their keys, and the last 64 poses (the rider check reads them by tick). On a client:
+     * the poses the server sent, played back {@link #CLIENT_DELAY} ticks behind the newest, so that
+     * a client's pose at a tick is the server's pose at that tick exactly, and the server can pair
+     * its reports. A client never predicts the ship.
+     */
+    public static final class Helm {
+        /** Reach to take a wheel, from the eyes, in the structure's frame (vanilla's 4.5 plus lag slack). */
+        static final double TAKE_REACH = 6.0;
+        /** Let go when the helmsman's feet are further than this from the held wheel (knocked away). */
+        static final double KEEP_REACH = 3.0;
+        /** Let go after this many ticks with the helmsman not on the structure. */
+        static final int UNSUPPORTED_TICKS = 20;
+        /** A still structure's pose is re-sent this often (ticks); a moving one every tick. */
+        static final int STILL_SEND_INTERVAL = 5;
+        /** Clients play poses back this many ticks behind the newest they hold (a jitter buffer). */
+        static final int CLIENT_DELAY = 2;
+        /** A client further behind than this jumps to the newest instead of catching up. */
+        static final int CLIENT_CATCH_UP = 8;
+
+        final HelmMotion motion = new HelmMotion();
+        final PoseHistory history = new PoseHistory();
+        /** Each wheel: deck-local x, y, z and its facing (EnumFacing horizontal index). */
+        public final List<int[]> wheels;
+        /** Hard crash (stage 7b): it can't be steered any more. Saved. */
+        boolean wrecked;
+        int heldWheel = -1;
+        int keys;
+        long keysTime = Long.MIN_VALUE / 2;
+        long unsupportedSince = -1;
+        long lastSentTick = Long.MIN_VALUE / 2;
+
+        Helm(BlockStructure s) {
+            this.wheels = wheels(s);
+        }
+
+        public boolean isWrecked() { return wrecked; }
+
+        /** Not moving, turning or climbing (server). */
+        public boolean isStill() { return motion.isStill() && Double.isNaN(motion.autoYaw); }
+
+        /** The cells of a structure that are captain's wheels. */
+        public static List<int[]> wheels(BlockStructure s) {
+            List<int[]> out = new ArrayList<>();
+            if (s == null || com.bglandolt.immersivevehicles.block.ModBlocks.CAPTAINS_WHEEL == null) return out;
+            for (int y = 0; y < s.sizeY(); y++)
+                for (int z = 0; z < s.sizeZ(); z++)
+                    for (int x = 0; x < s.sizeX(); x++) {
+                        net.minecraft.block.state.IBlockState st = s.getState(x, y, z);
+                        if (st.getBlock() != com.bglandolt.immersivevehicles.block.ModBlocks.CAPTAINS_WHEEL) continue;
+                        out.add(new int[]{x, y, z, st.getValue(net.minecraft.block.BlockHorizontal.FACING).getHorizontalIndex()});
+                    }
+            return out;
+        }
+
+        int wheelAt(int x, int y, int z) {
+            for (int i = 0; i < wheels.size(); i++) {
+                int[] w = wheels.get(i);
+                if (w[0] == x && w[1] == y && w[2] == z) return i;
+            }
+            return -1;
+        }
+
+        /** The way forward, deck-local: the held wheel's facing (or the first wheel's). */
+        Vec3 bow() {
+            int[] w = wheels.get(heldWheel >= 0 && heldWheel < wheels.size() ? heldWheel : 0);
+            net.minecraft.util.EnumFacing f = net.minecraft.util.EnumFacing.getHorizontal(w[3]);
+            return new Vec3(f.getFrontOffsetX(), 0, f.getFrontOffsetZ());
+        }
+
+        /** Server: one tick of steering. Returns where the structure goes (where it is, if blocked). */
+        Pose step(EntityMovingPlatform d, Pose before) {
+            d.pathTick++;
+            long now = d.world.getTotalWorldTime();
+            checkHelmsman(d, before, now);
+            if (wrecked || wheels.isEmpty()) {
+                motion.stop();
+                return before;
+            }
+            int k = d.getHelmsmanId() >= 0 && now - keysTime <= HelmMotion.INPUT_TIMEOUT ? keys : 0;
+            Pose next = motion.step(before, k, d.helmParams(), bow());
+            if (next.origin.equals3(before.origin) && next.yaw == before.yaw) return before;
+            if (!d.chunkLoadedAt(next.origin)) {
+                // Moving the entity into an unloaded chunk would lose it: wait at the edge.
+                motion.stop();
+                return before;
+            }
+            Box[] hit = new Box[1];
+            TerrainCollision.Result r = d.checkPoses(before, next, true, hit);
+            if (r == TerrainCollision.Result.CLEAR) return next;
+            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, hit[0]);
+            motion.stop(); // stops at land, no bounce
+            return before;
+        }
+
+        /** Server, after the step: remember the pose and send it to clients near. */
+        void afterStep(EntityMovingPlatform d, Pose before) {
+            Pose now = d.getPose();
+            history.put(d.pathTick, now);
+            boolean moved = !now.origin.equals3(before.origin) || now.yaw != before.yaw;
+            if (moved || d.pathTick - lastSentTick >= STILL_SEND_INTERVAL) {
+                lastSentTick = d.pathTick;
+                com.bglandolt.immersivevehicles.net.IVNetwork.CHANNEL.sendToAllAround(
+                        new com.bglandolt.immersivevehicles.net.MessageDeckPose(d.getEntityId(), d.pathTick, now.origin.x,
+                                now.origin.y, now.origin.z, now.yaw),
+                        new net.minecraftforge.fml.common.network.NetworkRegistry.TargetPoint(d.world.provider.getDimension(),
+                                d.posX, d.posY, d.posZ, 128));
+            }
+        }
+
+        /** Client: the next pose to show, from what the server sent. */
+        Pose playBack(EntityMovingPlatform d) {
+            if (history.isEmpty()) return d.getPose();
+            long next = history.playBackTick(d.pathTick, CLIENT_DELAY, CLIENT_CATCH_UP);
+            d.pathTick = next;
+            Pose p = history.at(next);
+            return p != null ? p : d.getPose();
+        }
+
+        /** Client: a pose from the server. */
+        public void receive(EntityMovingPlatform d, long tick, double x, double y, double z, double yaw) {
+            history.put(tick, new Pose(new Vec3(x, y, z), yaw, d.getPivot()));
+        }
+
+        /** Server: lets go of the wheel for anything in the design's list (2.5). */
+        private void checkHelmsman(EntityMovingPlatform d, Pose pose, long now) {
+            int id = d.getHelmsmanId();
+            if (id < 0) return;
+            Entity p = d.world.getEntityByID(id);
+            boolean keep = p instanceof EntityPlayerMP && !p.isDead && p.world == d.world && !wrecked
+                    && heldWheel >= 0 && heldWheel < wheels.size() && !((EntityPlayerMP) p).isSpectator();
+            if (keep) {
+                int[] w = wheels.get(heldWheel);
+                Vec3 feet = pose.local(new Vec3(p.posX, p.posY, p.posZ));
+                double dx = feet.x - (w[0] + 0.5), dz = feet.z - (w[2] + 0.5);
+                if (dx * dx + dz * dz > KEEP_REACH * KEEP_REACH || Math.abs(feet.y - w[1]) > KEEP_REACH) keep = false;
+            }
+            if (keep) {
+                if (PoseCarry.isOnOrAbove(d.geometry, pose, McBox.of(p.getEntityBoundingBox()), 2.0)) unsupportedSince = -1;
+                else if (unsupportedSince < 0) unsupportedSince = now;
+                else if (now - unsupportedSince > UNSUPPORTED_TICKS) keep = false;
+            }
+            if (!keep) d.releaseHelm();
+        }
     }
 }

@@ -225,6 +225,15 @@ public class CommandDeck extends CommandBase {
         // Blocks only go back square to the world (stage 4): within half a degree of a quarter turn
         // it snaps onto it; further off, it has to be turned there first.
         double off = Pose.yawDelta(Math.round(pose.yaw / 90.0) * 90.0, pose.yaw);
+        if (deck.isSteered() && !deck.getHelm().isStill()) {
+            throw new CommandException("Can't place it while it moves; bring it to a stop first.");
+        }
+        if (Math.abs(off) > SNAP_DEGREES && deck.turnTo(Math.round(pose.yaw / 90.0) * 90.0)) {
+            // A steered structure turns there by itself (the design's default), then waits.
+            sender.sendMessage(new TextComponentString(String.format("Turning it %.1f degrees to the nearest quarter turn; "
+                    + "place it again once it stops.", Math.abs(off))));
+            return;
+        }
         if (Math.abs(off) > SNAP_DEGREES) {
             throw new CommandException(String.format("Can't place it: it faces %.1f degrees off a quarter turn. "
                     + "Turn it within %.1f degrees of one first.", Math.abs(off), SNAP_DEGREES));

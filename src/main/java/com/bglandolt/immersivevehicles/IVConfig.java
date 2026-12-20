@@ -24,6 +24,15 @@ public final class IVConfig {
     public static String[] structureFolders = {
             "config/immersivevehicles/structures", "structures/active", "structures/inactive"};
 
+    @Config.Comment({"Top speed of a boat at the captain's wheel, in blocks per tick (0.15 is about a vanilla boat)."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double boatTopSpeed = 0.15;
+
+    @Config.Comment({"Fastest turn at the captain's wheel, in degrees per tick. Big structures turn slower than this",
+            "by themselves, so their far end never moves more than 0.8 blocks a tick."})
+    @Config.RangeDouble(min = 0.1, max = 6.0)
+    public static double helmTurnRate = 2.0;
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}
