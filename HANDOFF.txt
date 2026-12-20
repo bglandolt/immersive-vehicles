@@ -664,8 +664,8 @@ h) PR #5 and the crash rebuild spot (Dec 19)
 8. RULES FOR WHOEVER CONTINUES
 ------------------------------
 - Don't change TQR's code. TQR integration is optional and separate, later.
-- Immersive Library is a required dependency from stage 5 on (the wheel's
-  right-click goes through its ClickClaims), the default of PR #7's design
-  decision 1; the owner can still choose a separate key instead.
+- Immersive Library is a required dependency from stage 5 on: the wheel is
+  taken with a right-click, which goes through its ClickClaims (decided by
+  the owner Dec 20: "Right-click is fine").
 - If you port code from MovingWorld, keep its Apache 2.0 notice and the MIT
   notice for Archimedes' Ships (see THIRD_PARTY_NOTICES.md and AUDIT.md).
