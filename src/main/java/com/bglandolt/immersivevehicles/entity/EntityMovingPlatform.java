@@ -70,6 +70,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Entity id of the player at the wheel, -1 if nobody (stage 5). */
     private static final DataParameter<Integer> HELMSMAN =
             EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.VARINT);
+    /** Wrecked by a hard crash (stage 7b): can't be steered any more. Saved. */
+    private static final DataParameter<Boolean> WRECKED =
+            EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.BOOLEAN);
 
     /** How often (ticks) the server re-sends its path tick. */
     private static final int SYNC_INTERVAL = 20;
@@ -202,7 +205,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     /** Sways as it is drawn: a boat afloat, or an airship (stage 7). Not a wreck. */
     public boolean isRocking() {
-        return helm != null && !helm.wrecked && (afloat || isAirship());
+        return helm != null && !isWrecked() && (afloat || isAirship());
     }
 
     /** Whether it has enough lift blocks to fly, worked out once per set of blocks. */
@@ -512,6 +515,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     protected void entityInit() {
         dataManager.register(SYNC_TICK, 0);
         dataManager.register(HELMSMAN, -1);
+        dataManager.register(WRECKED, false);
     }
 
     /** Structures don't change dimension (a lost copy in a dimension the ledger isn't watching). */
@@ -633,7 +637,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             NBTTagCompound h = tag.getCompoundTag("Helm");
             pathTick = tag.getLong("PathTick");
             yaw = prevYaw = h.getDouble("Yaw");
-            helm.wrecked = h.getBoolean("Wrecked");
+            dataManager.set(WRECKED, h.getBoolean("Wrecked"));
             setPosition(h.getDouble("X"), h.getDouble("Y"), h.getDouble("Z"));
             snapRenderPositions();
             helm.history.clear();
@@ -713,9 +717,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (e.helm != null) {
             // Steered: where its chunk last saved it, facing the way it faced then, with whoever
             // was aboard (saved with their chunks at the same moment). Still, nobody at the wheel.
-            boolean wrecked = e.helm.wrecked;
             e.helm = new Helm(e.structure);
-            e.helm.wrecked = wrecked;
             e.yaw = e.prevYaw = spot.yaw;
             e.setPosition(spot.x, spot.y, spot.z);
             e.snapRenderPositions();
@@ -738,7 +740,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             h.setDouble("Y", posY);
             h.setDouble("Z", posZ);
             h.setDouble("Yaw", yaw);
-            if (helm.wrecked) h.setBoolean("Wrecked", true);
+            if (isWrecked()) h.setBoolean("Wrecked", true);
             tag.setTag("Helm", h);
             tag.setLong("PathTick", pathTick);
             return;
@@ -793,7 +795,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * Nothing is sent back as text: the player's client sees itself as the helmsman (synced data).
      */
     public void helmTake(EntityPlayerMP player, int x, int y, int z) {
-        if (helm == null || !verified || isDead || helm.wrecked) return;
+        if (helm == null || !verified || isDead || isWrecked()) return;
         int held = helm.wheelAt(x, y, z);
         if (held < 0) return;
         int current = getHelmsmanId();
@@ -838,13 +840,37 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * quarter turn) and stops, so it can be put back as blocks. Taking the wheel calls it off.
      */
     public boolean turnTo(double targetYaw) {
-        if (helm == null || helm.wrecked || getHelmsmanId() >= 0) return false;
+        if (helm == null || isWrecked() || getHelmsmanId() >= 0) return false;
         helm.motion.autoYaw = targetYaw;
         return true;
     }
 
-    /** Called by the steered step when its way is blocked: stage 7b's crash goes here. */
-    void onBlocked(Pose from, @Nullable Box hit) {
+    /** Wrecked by a hard crash (stage 7b): it stays where it came down, still, and its wheel steers nothing. */
+    public boolean isWrecked() { return dataManager.get(WRECKED); }
+
+    /**
+     * The steered step was blocked (server). An airship whose hull meets terrain at or above
+     * {@code crashSpeed} crashes (stage 7b): vanilla's own explosion goes off where it hit, as TNT
+     * would, its strength growing with the speed of the hull's fastest point, and the airship is
+     * wrecked. Gentle landings, another structure, or a rider brushing something just stop it.
+     * Whether the explosion breaks blocks is the config's crashBreaksTerrain (off by default: it
+     * hurts and knocks back only). The structure's own blocks aren't world blocks, so nothing of it
+     * is lost: the wreck stays as a still structure people can walk on.
+     */
+    void onBlocked(Pose from, @Nullable Box[] hit) {
+        if (!isAirship() || hit == null || hit[0] == null || hit[1] != null) return;
+        double speed = helm.motion.pointSpeed(Pose.radius(geometry.localBounds(), getPivot()));
+        if (!com.bglandolt.immersivevehicles.core.Crash.isCrash(speed, IVConfig.crashSpeed)) return;
+        float strength = com.bglandolt.immersivevehicles.core.Crash.strength(speed, IVConfig.crashSpeed, IVConfig.airshipTopSpeed);
+        Box b = hit[0];
+        double x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2, z = (b.minZ + b.maxZ) / 2;
+        dataManager.set(WRECKED, true);
+        releaseHelm();
+        helm.motion.stop();
+        helm.motion.autoYaw = Double.NaN;
+        ImmersiveVehicles.LOG.info("Airship {} crashed at {} {} {} at {} blocks a tick; it is a wreck now.",
+                getUniqueID(), (int) x, (int) y, (int) z, String.format("%.2f", speed));
+        world.newExplosion(null, x, y, z, strength, false, IVConfig.crashBreaksTerrain);
     }
 
     /**
@@ -872,8 +898,6 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         final PoseHistory history = new PoseHistory();
         /** Each wheel: deck-local x, y, z and its facing (EnumFacing horizontal index). */
         public final List<int[]> wheels;
-        /** Hard crash (stage 7b): it can't be steered any more. Saved. */
-        boolean wrecked;
         int heldWheel = -1;
         int keys;
         long keysTime = Long.MIN_VALUE / 2;
@@ -884,7 +908,6 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             this.wheels = wheels(s);
         }
 
-        public boolean isWrecked() { return wrecked; }
 
         /** Not moving, turning or climbing (server). */
         public boolean isStill() { return motion.isStill() && Double.isNaN(motion.autoYaw); }
@@ -923,7 +946,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             d.pathTick++;
             long now = d.world.getTotalWorldTime();
             checkHelmsman(d, before, now);
-            if (wrecked || wheels.isEmpty() || (!d.isAirship() && !d.isAfloat())) {
+            if (d.isWrecked() || wheels.isEmpty() || (!d.isAirship() && !d.isAfloat())) {
                 // A wreck, or a boat out of the water (stage 6): the wheel moves nothing.
                 motion.stop();
                 return before;
@@ -942,10 +965,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
                 motion.stop();
                 return before;
             }
-            Box[] hit = new Box[1];
+            Box[] hit = new Box[2];
             TerrainCollision.Result r = d.checkPoses(before, next, true, hit);
             if (r == TerrainCollision.Result.CLEAR) return next;
-            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, hit[0]);
+            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, hit);
             motion.stop(); // stops at land, no bounce
             return before;
         }
@@ -984,7 +1007,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             int id = d.getHelmsmanId();
             if (id < 0) return;
             Entity p = d.world.getEntityByID(id);
-            boolean keep = p instanceof EntityPlayerMP && !p.isDead && p.world == d.world && !wrecked
+            boolean keep = p instanceof EntityPlayerMP && !p.isDead && p.world == d.world && !d.isWrecked()
                     && heldWheel >= 0 && heldWheel < wheels.size() && !((EntityPlayerMP) p).isSpectator();
             if (keep) {
                 int[] w = wheels.get(heldWheel);

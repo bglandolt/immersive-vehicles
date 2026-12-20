@@ -49,6 +49,14 @@ public final class IVConfig {
     @Config.RangeDouble(min = 0.01, max = 0.5)
     public static double airshipClimbSpeed = 0.08;
 
+    @Config.Comment({"An airship whose hull hits the ground at this speed or faster (blocks per tick) crashes: it explodes",
+            "where it hit, from a small pop up to TNT's strength at top speed, and is left a wreck. Slower is a safe landing."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double crashSpeed = 0.12;
+
+    @Config.Comment({"Whether an airship crash's explosion breaks blocks, as TNT does. Off: it only hurts and knocks back."})
+    public static boolean crashBreaksTerrain = false;
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}

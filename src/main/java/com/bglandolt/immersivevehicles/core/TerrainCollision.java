@@ -120,8 +120,10 @@ public final class TerrainCollision {
      * server, a rider carried into terrain or another structure blocks, a rider going down never
      * does.
      *
-     * @param hitOut if not null and the result is BLOCKED, receives the box that was hit (terrain
-     *               or another structure's box, as square-to-the-world bounds): where a crash happens
+     * @param hitOut if not null and the result is BLOCKED, receives in [0] the box that was hit
+     *               (terrain or another structure's box, as square-to-the-world bounds): where a crash
+     *               happens. If it has room, [1] is left null when the hull itself hit terrain, and set
+     *               when another structure or a carried rider was what blocked (no crash)
      */
     public static Result checkPose(DeckGeometry deck, Pose from, Pose to, List<Box> riders, List<Other> others,
                                    Terrain terrain, boolean unloadedBlocks, Box[] hitOut) {
@@ -131,6 +133,16 @@ public final class TerrainCollision {
         int[] lead;
         if (turns) {
             lead = deck.outlineBoxes();
+            int sy = sign(round9(d.y));
+            if (sy != 0) {
+                // Turning while rising or sinking: the top or bottom can meet something too.
+                java.util.Set<Integer> both = new java.util.TreeSet<>();
+                for (int i : lead) both.add(i);
+                for (int i : deck.leadingBoxes(0, sy, 0)) both.add(i);
+                lead = new int[both.size()];
+                int n = 0;
+                for (int i : both) lead[n++] = i;
+            }
         } else {
             Vec3 l = to.localVec(d);
             lead = deck.leadingBoxes(sign(round9(l.x)), sign(round9(l.y)), sign(round9(l.z)));
@@ -172,7 +184,7 @@ public final class TerrainCollision {
                 o.geometry.collectLocalBoxes(o.pose.localBounds(bounds), found);
                 for (Box ob : found) {
                     Flat of = Flat.of(ob, o.pose);
-                    if (f.overlaps(of) && !hullTouches(deck, from, of)) return blocked(hitOut, o.pose.worldBounds(ob));
+                    if (f.overlaps(of) && !hullTouches(deck, from, of)) return notHull(hitOut, o.pose.worldBounds(ob));
                 }
             }
         }
@@ -182,13 +194,13 @@ public final class TerrainCollision {
             found.clear();
             Result r = terrainBoxes(terrain, next, found, unloadedBlocks);
             if (r != Result.CLEAR) return r;
-            for (Box t : found) if (t.intersects(next) && !t.intersects(now)) return blocked(hitOut, t);
+            for (Box t : found) if (t.intersects(next) && !t.intersects(now)) return notHull(hitOut, t);
             for (Other o : near) {
                 found.clear();
                 o.geometry.collectLocalBoxes(o.pose.localBounds(next), found);
                 for (Box ob : found) {
                     Flat of = Flat.of(ob, o.pose);
-                    if (of.overlaps(Flat.of(next)) && !of.overlaps(Flat.of(now))) return blocked(hitOut, o.pose.worldBounds(ob));
+                    if (of.overlaps(Flat.of(next)) && !of.overlaps(Flat.of(now))) return notHull(hitOut, o.pose.worldBounds(ob));
                 }
             }
         }
@@ -198,6 +210,12 @@ public final class TerrainCollision {
     private static Result blocked(Box[] hitOut, Box hit) {
         if (hitOut != null && hitOut.length > 0) hitOut[0] = hit;
         return Result.BLOCKED;
+    }
+
+    /** Blocked by something other than the hull meeting terrain: another structure, or a rider. */
+    private static Result notHull(Box[] hitOut, Box hit) {
+        if (hitOut != null && hitOut.length > 1) hitOut[1] = hit;
+        return blocked(hitOut, hit);
     }
 
     /** Whether any box of the structure at {@code pose} overlaps {@code t}. */

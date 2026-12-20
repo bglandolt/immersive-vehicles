@@ -79,7 +79,7 @@ public final class HelmClient {
         Vec3d eye = player.getPositionEyes(1.0F), look = player.getLook(1.0F);
         Hit best = null;
         for (EntityMovingPlatform deck : DeckRegistry.get(player.world)) {
-            if (deck.isDead || !deck.isSteered() || deck.getHelm() == null || deck.getHelm().isWrecked()) continue;
+            if (deck.isDead || !deck.isSteered() || deck.getHelm() == null || deck.isWrecked()) continue;
             if (deck.getEntityBoundingBox().grow(REACH).calculateIntercept(eye, eye.add(look.scale(REACH))) == null
                     && !deck.getEntityBoundingBox().grow(REACH).contains(eye)) continue;
             Pose pose = deck.getPose();

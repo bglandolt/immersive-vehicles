@@ -51,7 +51,7 @@ Each stage ends with something you can test in-game. Later stages may change as 
 | 5 | **Steering and sailing** (built Dec 20, not yet compiled; headless-tested) | Use the captain's wheel block to steer with movement keys. It stops when it hits land. Speed is a config setting for now (`boatTopSpeed`); sails or engines aren't built | Movement is no longer a fixed route, so the server sends poses and clients play them back 2 ticks behind, so the rider check still pairs exactly |
 | 6 | **Floating and rocking** (built Dec 20, not yet compiled; headless-tested) | A steered structure with water under its hull is a boat: it answers the wheel only afloat, and sways (heave, pitch, roll, gentle, bigger in rain and thunder) while people stay standing. It floats at the height it was built at | Tilted floors don't exist in vanilla collision: the sway is drawn, the floor stays level, riders are drawn lifted with it |
 | 7 | **Airships** (built Dec 20, not yet compiled) | A steered structure that is at least a fifth wool (`liftBlocks`, `liftShare`) is an airship: it holds its height in the air, sways gently, and the wheel flies it, jump to rise and the sprint key to sink | Mostly stage 5 and 6 work reused |
-| 7b | **Crashing** | Fly a blimp into the ground or a hill hard enough and it explodes like TNT where it hits | Deciding what the explosion breaks, and what's left of the blimp (see below) |
+| 7b | **Crashing** (built Dec 20, not yet compiled; headless-tested) | Fly an airship into the ground or a hill at `crashSpeed` (0.12) or faster and vanilla's explosion goes off where it hit, from a small pop up to TNT at top speed; it is left a still wreck you can walk on, its wheel dead. Slower landings just stop it. It breaks no blocks unless `crashBreaksTerrain` is on | Decided: no terrain damage by default, a config option |
 | 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
 
 Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
@@ -108,5 +108,5 @@ Defaults picked on Dec 18 so building could start. Each is one setting, easy to 
 3. **Random block swaps.** Not applied: the vehicle matches the saved blocks.
 4. **Size limit:** 32 blocks on each side. Setting: `maxStructureSize` (1 to 128).
 5. ~~Wave look~~: decided Dec 17. The boat sways on normal water, and visible waves are left to players' own shaders.
-6. **Crash explosions:** do they break terrain blocks, or only hurt and knock back? (What's left afterwards is decided: a wreck that can't be flown.)
+6. **Crash explosions:** default (Dec 20): they only hurt and knock back; `crashBreaksTerrain` in the config makes them break blocks as TNT does. (What's left afterwards is decided: a wreck that can't be flown.)
 7. Still open from before: mod name, project licence, and the immersive-library dependency. Defaults until then: working name "Immersive Vehicles (working name)" and mod id `immersivevehicles` (`ImmersiveVehicles.java`, `mcmod.info`, `build.gradle`), no licence file, no immersive-library dependency.
