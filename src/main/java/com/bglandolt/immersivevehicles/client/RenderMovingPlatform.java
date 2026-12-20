@@ -67,10 +67,19 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         }
 
         // x, y, z = render-space position of the deck origin, already interpolated by the caller.
-        // Local block (bx, by, bz) was compiled at (bx, by, bz), so one translate places it all.
+        // Local block (bx, by, bz) was compiled at (bx, by, bz), so one translate places it all,
+        // and a turned deck (stage 4) turns about its pivot. GL turns the other way round to
+        // Minecraft's yaw, hence the minus.
         bindEntityTexture(deck);
         GlStateManager.pushMatrix();
         GlStateManager.translate(x, y, z);
+        double yaw = deck.getPrevYaw() + (deck.getYaw() - deck.getPrevYaw()) * partialTicks;
+        if (yaw != 0) {
+            com.bglandolt.immersivevehicles.core.Vec3 pivot = deck.getPivot();
+            GlStateManager.translate(pivot.x, 0, pivot.z);
+            GlStateManager.rotate((float) -yaw, 0, 1, 0);
+            GlStateManager.translate(-pivot.x, 0, -pivot.z);
+        }
         GlStateManager.disableLighting();
         GlStateManager.shadeModel(Minecraft.isAmbientOcclusionEnabled() ? GL11.GL_SMOOTH : GL11.GL_FLAT);
         GlStateManager.enableCull();

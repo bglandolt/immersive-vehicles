@@ -4,6 +4,7 @@ import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
@@ -65,6 +66,8 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     private PingPongPath path;
     private long pathTick;
+    /** Which way the structure faces now, degrees (stage 4); prevYaw is last tick's, for drawing. */
+    private double yaw, prevYaw;
     private BlockStructure structure = BlockStructure.flat(5, 5, Blocks.PLANKS.getDefaultState());
     private DeckGeometry geometry = DeckGeometry.flatFloor(5, 5);
 
@@ -109,6 +112,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.geometry = geometry;
         this.pathTick = 0;
         Vec3 p = path.positionAt(0);
+        this.yaw = this.prevYaw = path.yawAt(0);
         setPosition(p.x, p.y, p.z);
         snapRenderPositions();
     }
@@ -120,6 +124,26 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public BlockStructure getStructure() { return structure; }
 
     public Vec3 getOrigin() { return McBox.pos(this); }
+
+    /** The middle of the structure's block footprint, deck-local: what it turns about. */
+    public Vec3 getPivot() { return Pose.pivotFor(structure.sizeX(), structure.sizeZ()); }
+
+    /** Where the structure is now and which way it faces. */
+    public Pose getPose() { return new Pose(getOrigin(), yaw, getPivot()); }
+
+    public double getYaw() { return yaw; }
+
+    /** Last tick's facing: drawing turns smoothly from it to {@link #getYaw}. */
+    public double getPrevYaw() { return prevYaw; }
+
+    /** Where the structure is, and which way it faces, at a path tick. */
+    public Pose poseAt(long tick) {
+        long t = Math.max(0, tick);
+        return new Pose(path.positionAt(t), path.yawAt(t), getPivot());
+    }
+
+    /** Bounds in the world now, around the turned hull. */
+    public Box worldBounds() { return geometry.worldBounds(getPose()); }
 
     public boolean hasPath() { return path != null; }
 
@@ -180,9 +204,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     /** The collision check for the step from where the structure is to its next path tick. */
     private TerrainCollision.Result checkMove(boolean server) {
-        Vec3 from = getOrigin();
-        Vec3 to = path.positionAt(pathTick + 1);
-        if (from.x == to.x && from.y == to.y && from.z == to.z) return TerrainCollision.Result.CLEAR;
+        Pose fromPose = getPose(), toPose = poseAt(pathTick + 1);
+        Vec3 from = fromPose.origin;
+        Vec3 to = toPose.origin;
+        if (from.x == to.x && from.y == to.y && from.z == to.z && fromPose.yaw == toPose.yaw) return TerrainCollision.Result.CLEAR;
         List<Box> riders = new ArrayList<>();
         for (Integer id : attached) {
             Entity e = world.getEntityByID(id);
@@ -193,9 +218,12 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             // A copy the ledger hasn't checked yet (it joined the world this tick) may be a stale
             // one about to be removed: it mustn't turn this one back.
             if (o == this || o.isDead || o.geometry == null || !o.isVerified()) continue;
-            others.add(new TerrainCollision.Other(o.geometry, o.getOrigin()));
+            others.add(new TerrainCollision.Other(o.geometry, o.getPose()));
         }
-        return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
+        boolean turned = !fromPose.isUnturned() || !toPose.isUnturned();
+        for (TerrainCollision.Other o : others) turned |= !o.pose.isUnturned();
+        if (!turned) return TerrainCollision.check(geometry, from, to, riders, others, new McTerrain(world), server);
+        return TerrainCollision.checkPose(geometry, fromPose, toPose, riders, others, new McTerrain(world), server, null);
     }
 
     /** Server: heads the other way from where it is (no jump), and tells clients now. */
@@ -214,13 +242,15 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     // ------------------------------------------------------------------ movement
 
     /**
-     * Advances the path by one tick and moves the deck. Returns the origin before the move.
-     * Called by DeckTicker on both sides.
+     * Advances the path by one tick and moves (and turns) the deck. Returns the pose before the
+     * move. Called by DeckTicker on both sides.
      */
-    public Vec3 advance() {
-        Vec3 old = getOrigin();
+    public Pose advance() {
+        Pose before = getPose();
+        Vec3 old = before.origin;
         pathTick++;
         Vec3 next = path.positionAt(pathTick);
+        yaw = path.yawAt(pathTick);
         // Rendering interpolates lastTickPos -> pos; the world set lastTickPos at the start of this
         // tick, before we moved, so it already holds the old position. Keep prevPos in step too.
         this.prevPosX = old.x;
@@ -233,7 +263,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (!world.isRemote && pathTick % SYNC_INTERVAL == 0) {
             dataManager.set(SYNC_TICK, (int) (pathTick & 0x7FFFFFFF));
         }
-        return old;
+        return before;
     }
 
     @Override
@@ -263,6 +293,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             verified = true;
         }
         ticksExisted++;
+        prevYaw = yaw; // drawing turns from here to wherever this tick's step leaves it
         updatedThisTick = true;
         ticksSinceWorldUpdate = 0;
         DeckRegistry.ensure(this);
@@ -274,7 +305,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         this.posY = y;
         this.posZ = z;
         if (geometry != null) {
-            setEntityBoundingBox(McBox.toMc(geometry.worldBounds(new Vec3(x, y, z))));
+            setEntityBoundingBox(McBox.toMc(geometry.worldBounds(new Pose(new Vec3(x, y, z), yaw, getPivot()))));
         } else {
             setEntityBoundingBox(new AxisAlignedBB(x, y, z, x + 5, y + 1, z + 5));
         }
@@ -305,6 +336,8 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             } else if (diff != 0) {
                 pathTick += Long.signum(diff); // small error: slew one tick per sync
             }
+            // The facing follows the tick at once; the position does at the next advance, as before.
+            if (diff != 0 && path != null) yaw = path.yawAt(pathTick);
         }
     }
 
@@ -429,8 +462,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         path = new PingPongPath(
                 new Vec3(p.getDouble("SX"), p.getDouble("SY"), p.getDouble("SZ")),
                 new Vec3(p.getDouble("DX"), p.getDouble("DY"), p.getDouble("DZ")),
-                p.getDouble("Dist"), p.getDouble("Speed"), p.getInteger("Pause"));
+                p.getDouble("Dist"), p.getDouble("Speed"), p.getInteger("Pause"), p.getDouble("Turn"));
         pathTick = tag.getLong("PathTick");
+        yaw = prevYaw = path.yawAt(pathTick);
         Vec3 pos = path.positionAt(pathTick);
         setPosition(pos.x, pos.y, pos.z);
         snapRenderPositions();
@@ -476,11 +510,22 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         EntityMovingPlatform e = new EntityMovingPlatform(world);
         e.readEntityFromNBT(backup);
         if (e.path == null) return null;
+        int turned = backup.getInteger("Turned");
+        if (turned != 0) {
+            // A backup written for a turned place that didn't finish (StructureLedger.placeTurned):
+            // its blocks face the world; turn them back to the structure's own frame.
+            BlockStructure back = e.structure.turned(4 - turned);
+            DeckGeometry g = back.buildGeometry(world);
+            if (g == null) return null;
+            e.structure = back;
+            e.geometry = g;
+        }
         e.setUniqueId(id);
         e.ledgerId = ledgerId;
         e.ledgerGen = gen;
         e.age = age;
         e.pathTick = pathTick;
+        e.yaw = e.prevYaw = e.path.yawAt(pathTick);
         Vec3 p = e.path.positionAt(pathTick);
         e.setPosition(p.x, p.y, p.z);
         e.snapRenderPositions();
@@ -500,6 +545,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         p.setDouble("Dist", path.distance);
         p.setDouble("Speed", path.speed);
         p.setInteger("Pause", path.pauseTicks);
+        if (path.turn != 0) p.setDouble("Turn", path.turn);
         tag.setTag("Path", p);
         tag.setLong("PathTick", pathTick);
     }

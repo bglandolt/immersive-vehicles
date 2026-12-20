@@ -17,6 +17,9 @@ public final class Vec3 {
 
     public Vec3 scale(double s) { return new Vec3(x * s, y * s, z * s); }
 
+    /** Exactly the same three numbers. */
+    public boolean equals3(Vec3 o) { return x == o.x && y == o.y && z == o.z; }
+
     public double length() { return Math.sqrt(x * x + y * y + z * z); }
 
     public Vec3 normalize() {

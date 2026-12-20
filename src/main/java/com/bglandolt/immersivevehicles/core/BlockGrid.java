@@ -51,6 +51,42 @@ public final class BlockGrid {
         return n;
     }
 
+    /**
+     * Where cell (x, z) goes when a grid of footprint sx by sz is turned by {@code quarters} quarter
+     * turns the way {@link Pose} turns (90 degrees: +Z becomes -X), as {x', z'} in the turned grid,
+     * whose footprint is sz by sx for an odd number of quarters. Height doesn't change.
+     */
+    public static int[] turnCell(int quarters, int sx, int sz, int x, int z) {
+        switch (((quarters % 4) + 4) % 4) {
+            case 1: return new int[]{sz - 1 - z, x};
+            case 2: return new int[]{sx - 1 - x, sz - 1 - z};
+            case 3: return new int[]{z, sx - 1 - x};
+            default: return new int[]{x, z};
+        }
+    }
+
+    /** This grid turned by whole quarter turns (stage 4: putting a turned structure back as blocks). */
+    public BlockGrid turned(int quarters) {
+        int q = ((quarters % 4) + 4) % 4;
+        BlockGrid t = (q % 2 == 0) ? new BlockGrid(sizeX, sizeY, sizeZ) : new BlockGrid(sizeZ, sizeY, sizeX);
+        for (int y = 0; y < sizeY; y++)
+            for (int z = 0; z < sizeZ; z++)
+                for (int x = 0; x < sizeX; x++) {
+                    int[] c = turnCell(q, sizeX, sizeZ, x, z);
+                    t.set(c[0], y, c[1], cells[index(x, y, z)]);
+                }
+        return t;
+    }
+
+    /** The index in {@link #turned}{@code (quarters)} of this grid's cell at {@code index}. */
+    public int turnedIndex(int quarters, int index) {
+        int x = index % sizeX, z = (index / sizeX) % sizeZ, y = index / (sizeX * sizeZ);
+        int[] c = turnCell(quarters, sizeX, sizeZ, x, z);
+        boolean odd = (((quarters % 4) + 4) % 4) % 2 == 1;
+        int nsx = odd ? sizeZ : sizeX, nsz = odd ? sizeX : sizeZ;
+        return c[0] + nsx * (c[1] + nsz * y);
+    }
+
     public int largestSide() { return Math.max(sizeX, Math.max(sizeY, sizeZ)); }
 
     /**

@@ -45,10 +45,16 @@ public final class TerrainCollision {
     public static final class Other {
         public final DeckGeometry geometry;
         public final Vec3 origin;
+        public final Pose pose;
 
         public Other(DeckGeometry geometry, Vec3 origin) {
+            this(geometry, Pose.at(origin));
+        }
+
+        public Other(DeckGeometry geometry, Pose pose) {
             this.geometry = geometry;
-            this.origin = origin;
+            this.origin = pose.origin;
+            this.pose = pose;
         }
     }
 
@@ -101,6 +107,163 @@ public final class TerrainCollision {
             }
         }
         return Result.CLEAR;
+    }
+
+    /**
+     * The same check for a structure that turns (stage 4) or is steered: from pose {@code from} to
+     * pose {@code to}, against structures that may be turned too. Turned boxes are tested exactly,
+     * not as world-square boxes around them: in the horizontal plane a turned box against another
+     * box is two rectangles, tested on their four edge directions (separating axes), plus the
+     * height overlap. A turn tests the hull's outline ({@link DeckGeometry#outlineBoxes}); a
+     * straight move its leading boxes, as {@link #check} does. The same rules as {@link #check}:
+     * only new contact counts, an unloaded chunk in the way is {@link Result#UNLOADED} on the
+     * server, a rider carried into terrain or another structure blocks, a rider going down never
+     * does.
+     *
+     * @param hitOut if not null and the result is BLOCKED, receives the box that was hit (terrain
+     *               or another structure's box, as square-to-the-world bounds): where a crash happens
+     */
+    public static Result checkPose(DeckGeometry deck, Pose from, Pose to, List<Box> riders, List<Other> others,
+                                   Terrain terrain, boolean unloadedBlocks, Box[] hitOut) {
+        Vec3 d = to.origin.sub(from.origin);
+        boolean turns = Pose.yawDelta(from.yaw, to.yaw) != 0;
+        if (!turns && d.x == 0 && d.y == 0 && d.z == 0) return Result.CLEAR;
+        int[] lead;
+        if (turns) {
+            lead = deck.outlineBoxes();
+        } else {
+            Vec3 l = to.localVec(d);
+            lead = deck.leadingBoxes(sign(round9(l.x)), sign(round9(l.y)), sign(round9(l.z)));
+            if (lead.length == 0) lead = deck.outlineBoxes();
+        }
+        List<Box> local = deck.localBoxes();
+        List<Box> found = new ArrayList<>();
+
+        Box toBounds = deck.worldBounds(to);
+        List<Box> movedRiders = new ArrayList<>(riders.size());
+        List<Box> nowRiders = new ArrayList<>(riders.size());
+        for (Box rider : riders) {
+            Box now = feetRaised(rider);
+            Box moved = to.worldBody(from.localBody(now));
+            if (moved.minY < now.minY) moved = moved.offset(0, now.minY - moved.minY, 0); // going down never counts
+            nowRiders.add(now);
+            movedRiders.add(moved);
+        }
+        List<Other> near = new ArrayList<>();
+        for (Other o : others) {
+            Box ob = o.geometry.worldBounds(o.pose);
+            boolean close = ob.intersects(toBounds);
+            for (Box m : movedRiders) close |= m.intersects(ob);
+            if (close) near.add(o);
+        }
+
+        for (int i : lead) {
+            Box lb = local.get(i);
+            Flat f = Flat.of(lb, to);
+            Box bounds = to.worldBounds(lb);
+            found.clear();
+            Result r = terrainBoxes(terrain, bounds, found, unloadedBlocks);
+            if (r != Result.CLEAR) return r;
+            for (Box t : found) {
+                if (f.overlaps(Flat.of(t)) && !hullTouches(deck, from, Flat.of(t))) return blocked(hitOut, t);
+            }
+            for (Other o : near) {
+                found.clear();
+                o.geometry.collectLocalBoxes(o.pose.localBounds(bounds), found);
+                for (Box ob : found) {
+                    Flat of = Flat.of(ob, o.pose);
+                    if (f.overlaps(of) && !hullTouches(deck, from, of)) return blocked(hitOut, o.pose.worldBounds(ob));
+                }
+            }
+        }
+
+        for (int k = 0; k < movedRiders.size(); k++) {
+            Box now = nowRiders.get(k), next = movedRiders.get(k);
+            found.clear();
+            Result r = terrainBoxes(terrain, next, found, unloadedBlocks);
+            if (r != Result.CLEAR) return r;
+            for (Box t : found) if (t.intersects(next) && !t.intersects(now)) return blocked(hitOut, t);
+            for (Other o : near) {
+                found.clear();
+                o.geometry.collectLocalBoxes(o.pose.localBounds(next), found);
+                for (Box ob : found) {
+                    Flat of = Flat.of(ob, o.pose);
+                    if (of.overlaps(Flat.of(next)) && !of.overlaps(Flat.of(now))) return blocked(hitOut, o.pose.worldBounds(ob));
+                }
+            }
+        }
+        return Result.CLEAR;
+    }
+
+    private static Result blocked(Box[] hitOut, Box hit) {
+        if (hitOut != null && hitOut.length > 0) hitOut[0] = hit;
+        return Result.BLOCKED;
+    }
+
+    /** Whether any box of the structure at {@code pose} overlaps {@code t}. */
+    private static boolean hullTouches(DeckGeometry deck, Pose pose, Flat t) {
+        List<Box> tmp = new ArrayList<>();
+        deck.collectLocalBoxes(pose.localBounds(t.bounds()), tmp);
+        for (Box b : tmp) if (Flat.of(b, pose).overlaps(t)) return true;
+        return false;
+    }
+
+    private static double round9(double v) { return Math.abs(v) < 1.0E-9 ? 0 : v; }
+
+    /**
+     * A box that may be turned about the vertical: a rectangle in the horizontal plane (middle,
+     * half sizes along its own two axes, the first axis's direction) plus a height range.
+     */
+    static final class Flat {
+        final double cx, cz, hx, hz, ux, uz, minY, maxY;
+
+        Flat(double cx, double cz, double hx, double hz, double ux, double uz, double minY, double maxY) {
+            this.cx = cx;
+            this.cz = cz;
+            this.hx = hx;
+            this.hz = hz;
+            this.ux = ux;
+            this.uz = uz;
+            this.minY = minY;
+            this.maxY = maxY;
+        }
+
+        /** A box square to the world. */
+        static Flat of(Box b) {
+            return new Flat((b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, (b.maxX - b.minX) / 2, (b.maxZ - b.minZ) / 2,
+                    1, 0, b.minY, b.maxY);
+        }
+
+        /** A deck-local box placed at {@code pose}. */
+        static Flat of(Box local, Pose pose) {
+            if (pose.isSquare()) return of(pose.worldBounds(local));
+            Vec3 c = pose.world(new Vec3((local.minX + local.maxX) / 2, local.minY, (local.minZ + local.maxZ) / 2));
+            return new Flat(c.x, c.z, (local.maxX - local.minX) / 2, (local.maxZ - local.minZ) / 2,
+                    pose.cos(), pose.sin(), c.y, c.y + (local.maxY - local.minY));
+        }
+
+        Box bounds() {
+            double ex = hx * Math.abs(ux) + hz * Math.abs(uz), ez = hx * Math.abs(uz) + hz * Math.abs(ux);
+            return new Box(cx - ex, minY, cz - ez, cx + ex, maxY, cz + ez);
+        }
+
+        /** Half of this rectangle's extent along direction (nx, nz). */
+        private double radius(double nx, double nz) {
+            // Own axes: u = (ux, uz), v = (-uz, ux).
+            return hx * Math.abs(ux * nx + uz * nz) + hz * Math.abs(-uz * nx + ux * nz);
+        }
+
+        /** Strict overlap, as vanilla's box test: touching faces don't count. */
+        boolean overlaps(Flat o) {
+            if (!(minY < o.maxY && maxY > o.minY)) return false;
+            double dx = o.cx - cx, dz = o.cz - cz;
+            double[][] axes = {{ux, uz}, {-uz, ux}, {o.ux, o.uz}, {-o.uz, o.ux}};
+            for (double[] n : axes) {
+                double dist = Math.abs(dx * n[0] + dz * n[1]);
+                if (dist >= radius(n[0], n[1]) + o.radius(n[0], n[1]) - 1.0E-12) return false;
+            }
+            return true;
+        }
     }
 
     /**

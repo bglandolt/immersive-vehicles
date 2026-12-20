@@ -73,6 +73,27 @@ public final class BlockStructure {
         this.hidden = hidden;
     }
 
+    /**
+     * This structure turned by whole quarter turns, the way {@link com.bglandolt.immersivevehicles.core.Pose}
+     * turns (stage 4): the grid turned ({@link BlockGrid#turned}), every block state turned with it
+     * (stairs, logs and doors keep facing the same way in the world), and each tile entity's data
+     * moved to its block's new cell. Chest contents don't depend on facing and stay as they are.
+     * Four quarter turns give back the same blocks.
+     */
+    public BlockStructure turned(int quarters) {
+        int q = ((quarters % 4) + 4) % 4;
+        if (q == 0) return this;
+        net.minecraft.util.Rotation rot = q == 1 ? net.minecraft.util.Rotation.CLOCKWISE_90
+                : q == 2 ? net.minecraft.util.Rotation.CLOCKWISE_180 : net.minecraft.util.Rotation.COUNTERCLOCKWISE_90;
+        List<IBlockState> p = new ArrayList<>(palette.size());
+        for (IBlockState st : palette) p.add(st.withRotation(rot));
+        Map<Integer, NBTTagCompound> t = new HashMap<>();
+        for (Map.Entry<Integer, NBTTagCompound> e : tiles.entrySet()) t.put(grid.turnedIndex(q, e.getKey()), e.getValue().copy());
+        Map<Integer, Integer> h = new HashMap<>();
+        for (Map.Entry<Integer, Integer> e : hidden.entrySet()) h.put(grid.turnedIndex(q, e.getKey()), e.getValue());
+        return new BlockStructure(grid.turned(q), p, t, unknownPalette, h);
+    }
+
     /** Blocks from a mod that isn't installed: kept in saves, left out of the world. */
     public int hiddenCount() { return hidden.size(); }
 

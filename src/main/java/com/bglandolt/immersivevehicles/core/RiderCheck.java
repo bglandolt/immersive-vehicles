@@ -40,6 +40,11 @@ public final class RiderCheck {
         DeckGeometry geometry();
         /** The structure's position at a path tick. */
         Vec3 originAt(long tick);
+        /**
+         * Where the structure was, and which way it faced, at a tick (stage 4). Unturned structures
+         * need not override this; turned or steered ones answer from their path or pose history.
+         */
+        default Pose poseAt(long tick) { return Pose.at(originAt(tick)); }
         /** The server's path tick now. */
         long pathTick();
         /** Blocks per tick. */
@@ -139,9 +144,9 @@ public final class RiderCheck {
         int paired = -1, i = 0;
         for (double[] r : s.reports) {
             Vec3 seen = r[5] != 0 ? new Vec3(r[6], r[7], r[8]) : feetWorld;
-            Vec3 o = d.originAt((long) r[0]);
-            if (o.add(new Vec3(r[2], r[3], r[4])).sub(seen).length() < PAIR_DISTANCE) {
-                Vec3 l = seen.sub(o);
+            Pose o = d.poseAt((long) r[0]);
+            if (o.world(new Vec3(r[2], r[3], r[4])).sub(seen).length() < PAIR_DISTANCE) {
+                Vec3 l = o.local(seen);
                 path.add(new double[] { r[0], l.x, l.y, l.z });
                 if (r[5] == 0) paired = i;
             }
@@ -173,7 +178,7 @@ public final class RiderCheck {
             // No usable reports: guess the client's tick from its ping and check loosely.
             int lag = Math.max(0, Math.min(MAX_LAG_TICKS, lagTicks));
             long guess = Math.max(0, d.pathTick() - lag);
-            local = feetWorld.sub(d.originAt(guess));
+            local = d.poseAt(guess).local(feetWorld);
             v = PlayerDeckCheck.checkLoose(g, local, w, h, d.speed() * (lag + 2));
             s.lastChecked = null;
             if (v.ok() && isSupported(d, feetWorld, w, h, guess, 2)) s.lastSupportedTime = now;
@@ -226,11 +231,11 @@ public final class RiderCheck {
      */
     static Vec3 pickTarget(Deck d, State s, PlayerDeckCheck.Verdict v, Vec3 feetWorld, double w, double h) {
         DeckGeometry g = d.geometry();
-        Vec3 origin = d.originAt(d.pathTick());
+        Pose pose = d.poseAt(d.pathTick());
         Vec3 onTop = null;
         if (v.correctedFeet == null) {
             Box b = g.localBounds();
-            Vec3 local = feetWorld.sub(origin);
+            Vec3 local = pose.local(feetWorld);
             onTop = new Vec3(local.x, b.maxY, local.z); // on top of the whole structure
         }
         Vec3 first = v.correctedFeet != null ? v.correctedFeet : onTop;
@@ -240,13 +245,13 @@ public final class RiderCheck {
                 v.correctedFeet,
                 onTop,
                 s.lastChecked,
-                s.lastGoodWorld == null ? null : s.lastGoodWorld.sub(origin),
+                s.lastGoodWorld == null ? null : pose.local(s.lastGoodWorld),
         };
         for (Vec3 c : candidates) {
             if (c == null) continue;
             Box body = PlayerDeckCheck.body(c, w, h);
             if (PlayerDeckCheck.isInside(g, body)) continue;
-            if (!hitsTerrain(t, body.offset(origin.x, origin.y, origin.z))) return c;
+            if (!hitsTerrain(t, pose.worldBody(body))) return c;
         }
         return first;
     }
@@ -274,7 +279,7 @@ public final class RiderCheck {
     private static boolean isSupported(Deck d, Vec3 feetWorld, double w, double h, long guess, int spread) {
         for (long t = guess - spread; t <= guess + spread; t++) {
             if (t < 0) continue;
-            Vec3 local = feetWorld.sub(d.originAt(t));
+            Vec3 local = d.poseAt(t).local(feetWorld);
             if (CarrySolver.isOnOrAbove(d.geometry(), Vec3.ZERO, PlayerDeckCheck.body(local, w, h), 2.0)) return true;
         }
         return false;
@@ -293,9 +298,9 @@ public final class RiderCheck {
         long back = 2L * lag + 4;
         long step = Math.max(1, back / 8);
         for (long t = now; t >= now - back; t -= step) {
-            if (g.worldBounds(d.originAt(Math.max(0, t))).grow(CHECK_MARGIN).intersects(b)) return true;
+            if (g.worldBounds(d.poseAt(Math.max(0, t))).grow(CHECK_MARGIN).intersects(b)) return true;
         }
-        return g.worldBounds(d.originAt(Math.max(0, now - back))).grow(CHECK_MARGIN).intersects(b);
+        return g.worldBounds(d.poseAt(Math.max(0, now - back))).grow(CHECK_MARGIN).intersects(b);
     }
 
     /** Excused from vanilla's flying kick: supported recently, or just corrected onto the structure. */

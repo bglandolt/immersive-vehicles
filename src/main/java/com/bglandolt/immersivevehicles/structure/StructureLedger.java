@@ -87,6 +87,8 @@ public final class StructureLedger implements LedgerDriver.Host {
         /** Not saved. False while a taken-in structure has no backup on disk yet (its write failed). */
         boolean backupOnDisk = true;
         @Nullable BlockStructure.PlaceResult lastPlace;
+        /** Not saved. A turned structure's blocks, turned to the world, while it is being put back (stage 4). */
+        @Nullable BlockStructure placing;
 
         Entry(UUID id, LedgerRules.Entry rules) {
             this.id = id;
@@ -206,6 +208,46 @@ public final class StructureLedger implements LedgerDriver.Host {
             ImmersiveVehicles.LOG.error("Placing failed", ex);
             return false;
         }
+    }
+
+    /**
+     * Puts back a structure that faces a quarter turn (stage 4): its blocks turned to the world,
+     * {@code turned}, go in at {@code at}. The turned copy becomes the backup, marked with how
+     * many quarter turns it carries ("Turned"), BEFORE the ledger says PLACED, so every repair
+     * after a crash (a half-saved place filled in, leftovers taken out) reads the same turned blocks
+     * the world got, never the unturned ones. If the place doesn't happen, the structure goes on
+     * moving and its normal backup is written back; a rebuild from a backup still marked turned
+     * turns it back first (EntityMovingPlatform.fromBackup), so nothing ends up facing wrong.
+     */
+    public boolean placeTurned(EntityMovingPlatform deck, BlockPos at, BlockStructure turned, int quarters) {
+        Entry e = entryFor(deck);
+        NBTTagCompound tag = new NBTTagCompound();
+        deck.writeStructureAndPath(tag);
+        tag.setTag("Structure", turned.writeNBT(true));
+        tag.setInteger("Turned", quarters);
+        if (!writeAtomically(backupFile(e.id), tag)) {
+            ImmersiveVehicles.LOG.error("Could not write the turned backup of moving structure {}; it was not put back", e.id);
+            return false;
+        }
+        e.cachedStructure = turned;
+        e.cacheTried = true;
+        e.placing = turned;
+        boolean ok;
+        try {
+            ok = place(deck, at);
+        } finally {
+            e.placing = null;
+        }
+        if (!ok && e.rules.state == LedgerRules.State.MOVING) {
+            e.cachedStructure = deck.getStructure();
+            NBTTagCompound back = new NBTTagCompound();
+            deck.writeStructureAndPath(back);
+            if (!writeAtomically(backupFile(e.id), back)) {
+                ImmersiveVehicles.LOG.warn("Could not write back the normal backup of moving structure {}; the turned one "
+                        + "stays and is turned back if it is ever rebuilt", e.id);
+            }
+        }
+        return ok;
     }
 
     /** The result of the last place, for the command's message. */
@@ -468,7 +510,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     public boolean placeBlocks(LedgerRules.Entry r) {
         Entry e = of(r);
         EntityMovingPlatform d = live(e);
-        BlockStructure s = d != null ? d.getStructure() : structureOf(e);
+        BlockStructure s = e.placing != null ? e.placing : d != null ? d.getStructure() : structureOf(e);
         if (s == null || e.placedOrigin == null) return false;
         // Made before the first block, so an undo still knows what was set if a block throws.
         e.lastPlace = new BlockStructure.PlaceResult();

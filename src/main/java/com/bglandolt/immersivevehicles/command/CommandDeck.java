@@ -5,6 +5,9 @@ import com.bglandolt.immersivevehicles.core.CarrySolver;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.SaveBudget;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.Pose;
+import com.bglandolt.immersivevehicles.core.PoseCarry;
+import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.McBox;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
@@ -34,7 +37,7 @@ import java.util.List;
 /**
  * Test commands (operators only).
  * <pre>
- * /ivdeck spawn [distance=16] [speed=0.1] [forward|up|still]
+ * /ivdeck spawn [distance=16] [speed=0.1] [forward|up|still] [turn=0]
  *     5x5 oak deck whose top is level with your feet, centred on you.
  * /ivdeck assemble &lt;x1 y1 z1&gt; &lt;x2 y2 z2&gt; [distance=16] [speed=0.1] [forward|up|still]
  *     turns the blocks between the two corners into a moving structure (stage 2). ~ works.
@@ -48,13 +51,16 @@ import java.util.List;
  * /ivdeck load &lt;name&gt; [distance] [speed] [forward|up|still]
  *     loads a Recurrent Complex .rcst file as a moving structure in front of you (stage 3).
  * </pre>
- * "forward" is the way you face; "up" is an elevator; "still" stays where it is.
+ * "forward" is the way you face; "up" is an elevator; "still" stays where it is. "turn" (stage 4)
+ * swings it that many degrees over each leg and back, as it moves.
  *
  * Every command that makes or removes a structure records it in the world's ledger
  * (StructureLedger) before touching the world, so a crash at any point loses or duplicates nothing.
  */
 public class CommandDeck extends CommandBase {
     private static final int SIZE = 5;
+    /** A structure this close to a quarter turn (degrees) snaps onto it to be placed. */
+    static final double SNAP_DEGREES = 0.5;
 
     @Override
     public String getName() {
@@ -63,8 +69,8 @@ public class CommandDeck extends CommandBase {
 
     @Override
     public String getUsage(ICommandSender sender) {
-        return "/ivdeck spawn [distance] [speed] [forward|up|still]  |  /ivdeck assemble <x1 y1 z1> <x2 y2 z2> "
-                + "[distance] [speed] [forward|up|still]  |  /ivdeck load <name> [distance] [speed] [forward|up|still]  |  "
+        return "/ivdeck spawn [distance] [speed] [forward|up|still] [turn]  |  /ivdeck assemble <x1 y1 z1> <x2 y2 z2> "
+                + "[distance] [speed] [forward|up|still] [turn]  |  /ivdeck load <name> [distance] [speed] [forward|up|still] [turn]  |  "
                 + "/ivdeck place  |  /ivdeck clear confirm  |  /ivdeck ledger";
     }
 
@@ -89,7 +95,10 @@ public class CommandDeck extends CommandBase {
 
     // ------------------------------------------------------------------ helpers
 
-    /** Reads [distance] [speed] [forward|up|still] starting at {@code from}. */
+    /**
+     * Reads [distance] [speed] [forward|up|still] [turn] starting at {@code from}. Turn (stage 4):
+     * degrees the structure turns over each leg of its path and back, so it swings as it goes.
+     */
     static PingPongPath readPath(EntityPlayerMP player, String[] args, int from, Vec3 start) throws CommandException {
         double distance = args.length > from ? parseDouble(args[from], 0, 256) : 16;
         double speed = args.length > from + 1 ? parseDouble(args[from + 1], 0.01, 0.5) : 0.1;
@@ -102,12 +111,24 @@ public class CommandDeck extends CommandBase {
             dir = new Vec3(f.getFrontOffsetX(), 0, f.getFrontOffsetZ());
         }
         if ("still".equals(mode)) distance = 0;
-        return new PingPongPath(start, dir, distance, speed, 20);
+        double turn = args.length > from + 3 ? parseDouble(args[from + 3], -720, 720) : 0;
+        if (turn != 0 && distance == 0) throw new CommandException("A structure that stands still can't swing; give it a distance.");
+        return new PingPongPath(start, dir, distance, speed, 20, turn);
+    }
+
+    /** Refuses a swing faster than the structure's size allows (its far corner must move under a block a tick). */
+    static void checkTurn(PingPongPath path, DeckGeometry geometry, BlockStructure s) throws CommandException {
+        double max = Pose.maxTurnRate(Pose.radius(geometry.localBounds(), Pose.pivotFor(s.sizeX(), s.sizeZ())));
+        if (path.turnRate() > max) {
+            throw new CommandException(String.format("That swing is %.2f degrees a tick; a structure this size turns at most "
+                    + "%.2f. Use a slower speed, a longer distance or a smaller turn.", path.turnRate(), max));
+        }
     }
 
     static String describe(PingPongPath path) {
         if (path.distance == 0) return "standing still";
-        return String.format("moving %.0f blocks and back at %.2f blocks/tick", path.distance, path.speed);
+        String turn = path.turn == 0 ? "" : String.format(", turning %.0f degrees and back", path.turn);
+        return String.format("moving %.0f blocks and back at %.2f blocks/tick%s", path.distance, path.speed, turn);
     }
 
     /**
@@ -126,8 +147,10 @@ public class CommandDeck extends CommandBase {
         BlockPos feet = new BlockPos(player);
         Vec3 start = new Vec3(feet.getX() - SIZE / 2, MathHelper.floor(player.posY) - 1, feet.getZ() - SIZE / 2);
         PingPongPath path = readPath(player, args, 1, start);
-        EntityMovingPlatform deck = new EntityMovingPlatform(player.world, path,
-                BlockStructure.flat(SIZE, SIZE, Blocks.PLANKS.getDefaultState()), DeckGeometry.flatFloor(SIZE, SIZE));
+        BlockStructure flat = BlockStructure.flat(SIZE, SIZE, Blocks.PLANKS.getDefaultState());
+        DeckGeometry floor = DeckGeometry.flatFloor(SIZE, SIZE);
+        checkTurn(path, floor, flat);
+        EntityMovingPlatform deck = new EntityMovingPlatform(player.world, path, flat, floor);
         if (!recordAndSpawn(player.world, deck)) throw new CommandException("The world refused the deck.");
         sender.sendMessage(new TextComponentString("Deck spawned, " + describe(path) + "."));
     }
@@ -162,6 +185,7 @@ public class CommandDeck extends CommandBase {
 
         Vec3 start = new Vec3(origin.getX(), origin.getY(), origin.getZ());
         PingPongPath path = readPath(player, args, 7, start);
+        checkTurn(path, geometry, structure);
         // Backup and ledger first, then the entity, then the blocks go and those chunks are saved
         // (StructureLedger / LedgerDriver.assemble): after a crash at any point the ledger says who
         // owns the blocks and the world is repaired to match.
@@ -197,26 +221,39 @@ public class CommandDeck extends CommandBase {
         EntityMovingPlatform deck = nearest(world, player, 48);
         if (deck == null) throw new CommandException("No moving structure within 48 blocks.");
         if (!deck.isVerified()) throw new CommandException("That structure has only just loaded; try again in a moment.");
-        Vec3 o = deck.getOrigin();
-        BlockPos at = new BlockPos(Math.round(o.x), Math.round(o.y), Math.round(o.z));
+        Pose pose = deck.getPose();
+        // Blocks only go back square to the world (stage 4): within half a degree of a quarter turn
+        // it snaps onto it; further off, it has to be turned there first.
+        double off = Pose.yawDelta(Math.round(pose.yaw / 90.0) * 90.0, pose.yaw);
+        if (Math.abs(off) > SNAP_DEGREES) {
+            throw new CommandException(String.format("Can't place it: it faces %.1f degrees off a quarter turn. "
+                    + "Turn it within %.1f degrees of one first.", Math.abs(off), SNAP_DEGREES));
+        }
+        int quarters = (int) ((((Math.round(pose.yaw / 90.0)) % 4) + 4) % 4);
         BlockStructure s = deck.getStructure();
         if (s.hiddenCount() > 0) {
             // They exist only in the structure's save: put back as blocks, they would be gone for good.
             throw new CommandException(String.format("Can't place it: %d of its blocks come from a mod that isn't installed "
                     + "and would be lost. It keeps them while it moves; reinstall that mod to place it.", s.hiddenCount()));
         }
-        BlockPos blocked = s.findObstruction(world, at);
+        Pose square = pose.withYaw(quarters * 90.0);
+        BlockStructure placed = s.turned(quarters);
+        Box foot = square.worldBounds(new Box(0, 0, 0, s.sizeX(), s.sizeY(), s.sizeZ()));
+        BlockPos at = new BlockPos(Math.round(foot.minX), Math.round(foot.minY), Math.round(foot.minZ));
+        // The pose the blocks end up in: snapped to the quarter turn and to whole blocks.
+        Pose landed = square.withOrigin(square.origin.add(new Vec3(at.getX() - foot.minX, at.getY() - foot.minY, at.getZ() - foot.minZ)));
+        BlockPos blocked = placed.findObstruction(world, at);
         if (blocked != null) {
             throw new CommandException(String.format("Can't place it: something is in the way at %d %d %d.",
                     blocked.getX(), blocked.getY(), blocked.getZ()));
         }
-        // Whoever is aboard moves by the same small rounding step, so they stay where they stood.
-        double dx = at.getX() - o.x, dy = at.getY() - o.y, dz = at.getZ() - o.z;
-        AxisAlignedBB near = McBox.toMc(deck.getGeometry().worldBounds(o)).grow(1, 4, 1);
+        // Whoever is aboard moves by the same small step (rounding, and the snap onto the quarter
+        // turn), so they stay where they stood on it.
+        AxisAlignedBB near = McBox.toMc(deck.worldBounds()).grow(1, 4, 1);
         List<Entity> aboard = new ArrayList<>();
         for (Entity e : world.getEntitiesWithinAABBExcludingEntity(deck, near)) {
             if (e.isRiding() || e instanceof EntityMovingPlatform) continue;
-            if (CarrySolver.isOnOrAbove(deck.getGeometry(), o, McBox.of(e.getEntityBoundingBox()), CarrySolver.AIR_CARRY_HEIGHT)) {
+            if (PoseCarry.isOnOrAbove(deck.getGeometry(), pose, McBox.of(e.getEntityBoundingBox()), CarrySolver.AIR_CARRY_HEIGHT)) {
                 aboard.add(e);
             }
         }
@@ -224,17 +261,21 @@ public class CommandDeck extends CommandBase {
         // taken back out and it keeps moving, untouched (LedgerDriver.place).
         StructureLedger ledger = StructureLedger.get(world);
         if (ledger == null) throw new CommandException("No ledger for this world.");
-        if (!ledger.place(deck, at)) {
+        boolean ok = quarters == 0 ? ledger.place(deck, at) : ledger.placeTurned(deck, at, placed, quarters);
+        if (!ok) {
             BlockStructure.PlaceResult result = ledger.lastPlace(deck);
             throw new CommandException(String.format("Couldn't place it (%d blocks and %d chest-like blocks refused, "
                     + "perhaps a protected area). It's still moving, with everything in it.",
                     result == null ? 0 : result.failedBlocks, result == null ? 0 : result.failedTiles));
         }
+        float turn = (float) Pose.yawDelta(pose.yaw, landed.yaw);
         for (Entity e : aboard) {
+            Vec3 to = landed.world(pose.local(new Vec3(e.posX, e.posY, e.posZ)));
             if (e instanceof EntityPlayerMP) {
-                ((EntityPlayerMP) e).connection.setPlayerLocation(e.posX + dx, e.posY + dy, e.posZ + dz, e.rotationYaw, e.rotationPitch);
+                ((EntityPlayerMP) e).connection.setPlayerLocation(to.x, to.y, to.z, e.rotationYaw + turn, e.rotationPitch);
             } else {
-                e.setPositionAndUpdate(e.posX + dx, e.posY + dy, e.posZ + dz);
+                e.rotationYaw += turn;
+                e.setPositionAndUpdate(to.x, to.y, to.z);
             }
         }
         sender.sendMessage(new TextComponentString(String.format("Placed %d blocks at %d %d %d.",
@@ -274,7 +315,7 @@ public class CommandDeck extends CommandBase {
         for (Entity e : world.loadedEntityList) {
             if (!(e instanceof EntityMovingPlatform) || e.isDead) continue;
             EntityMovingPlatform d = (EntityMovingPlatform) e;
-            AxisAlignedBB bb = McBox.toMc(d.getGeometry().worldBounds(d.getOrigin()));
+            AxisAlignedBB bb = McBox.toMc(d.worldBounds());
             double cx = MathHelper.clamp(from.posX, bb.minX, bb.maxX);
             double cy = MathHelper.clamp(from.posY, bb.minY, bb.maxY);
             double cz = MathHelper.clamp(from.posZ, bb.minZ, bb.maxZ);

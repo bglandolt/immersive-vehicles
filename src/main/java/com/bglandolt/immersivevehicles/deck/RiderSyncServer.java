@@ -3,6 +3,7 @@ package com.bglandolt.immersivevehicles.deck;
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
+import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.RiderCheck;
 import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
@@ -48,7 +49,8 @@ public final class RiderSyncServer {
     static RiderCheck.Deck view(EntityMovingPlatform deck) {
         return new RiderCheck.Deck() {
             @Override public DeckGeometry geometry() { return deck.getGeometry(); }
-            @Override public Vec3 originAt(long tick) { return deck.originAt(tick); }
+            @Override public Vec3 originAt(long tick) { return deck.poseAt(tick).origin; }
+            @Override public Pose poseAt(long tick) { return deck.poseAt(tick); }
             @Override public long pathTick() { return deck.getPathTick(); }
             @Override public double speed() { return deck.getSpeed(); }
             @Override public TerrainCollision.Terrain terrain() { return new McTerrain(deck.world); }
@@ -73,7 +75,7 @@ public final class RiderSyncServer {
     static void checkPlayers(World world, EntityMovingPlatform deck) {
         long now = world.getTotalWorldTime();
         RiderCheck.Deck view = view(deck);
-        Box far = deck.getGeometry().worldBounds(deck.getOrigin())
+        Box far = deck.worldBounds()
                 .grow(RiderCheck.CHECK_MARGIN + deck.getSpeed() * RiderCheck.MAX_LAG_TICKS * 2 + 1);
         for (EntityPlayer p : world.playerEntities) {
             if (!(p instanceof EntityPlayerMP) || p.isDead || p.isSpectator() || p.isRiding() || p.noClip) continue;
@@ -96,7 +98,7 @@ public final class RiderSyncServer {
 
     /** Puts the player at the check's free spot, in the structure's current frame. */
     private static void correct(EntityMovingPlatform deck, EntityPlayerMP p, RiderCheck.State s, RiderCheck.Result r) {
-        Vec3 world3 = deck.getOrigin().add(r.targetLocal);
+        Vec3 world3 = deck.getPose().world(r.targetLocal);
         p.connection.setPlayerLocation(world3.x, world3.y, world3.z, p.rotationYaw, p.rotationPitch);
         p.motionX = p.motionY = p.motionZ = 0;
         p.fallDistance = 0;
@@ -126,7 +128,7 @@ public final class RiderSyncServer {
     }
 
     /** After the structure moved and carried this tick: send the riders to nearby players. */
-    static void send(World world, EntityMovingPlatform deck, Vec3 origin, Set<Integer> carried) {
+    static void send(World world, EntityMovingPlatform deck, Pose pose, Set<Integer> carried) {
         long now = world.getTotalWorldTime();
         int max = MessageRiderSync.MAX_RIDERS;
         int[] ids = new int[max];
@@ -137,9 +139,10 @@ public final class RiderSyncServer {
             Entity e = world.getEntityByID(id);
             if (!(e instanceof EntityLivingBase) || e instanceof EntityPlayer) continue; // items stay vanilla
             ids[n] = id;
-            xyz[n * 3] = (float) (e.posX - origin.x);
-            xyz[n * 3 + 1] = (float) (e.posY - origin.y);
-            xyz[n * 3 + 2] = (float) (e.posZ - origin.z);
+            Vec3 l = pose.local(new Vec3(e.posX, e.posY, e.posZ));
+            xyz[n * 3] = (float) l.x;
+            xyz[n * 3 + 1] = (float) l.y;
+            xyz[n * 3 + 2] = (float) l.z;
             n++;
         }
         // Players: the position the server itself checked (structure-local, so it holds in any frame).
