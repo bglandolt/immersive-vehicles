@@ -13,6 +13,7 @@ public class ClientProxy extends CommonProxy {
         RenderingRegistry.registerEntityRenderingHandler(EntityMovingPlatform.class, RenderMovingPlatform::new);
         MinecraftForge.EVENT_BUS.register(new ClientDeckEvents());
         MinecraftForge.EVENT_BUS.register(new HelmClient());
+        MinecraftForge.EVENT_BUS.register(new DeckSway());
         HelmClient.register();
     }
 

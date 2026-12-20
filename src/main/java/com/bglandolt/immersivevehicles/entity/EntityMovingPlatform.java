@@ -182,6 +182,79 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Entity id of the player at the wheel, or -1. */
     public int getHelmsmanId() { return dataManager.get(HELMSMAN); }
 
+    // ------------------------------------------------------------------ floating (stage 6)
+
+    /** Water under the hull, checked every {@link #AFLOAT_INTERVAL} ticks on both sides. */
+    private boolean afloat;
+    private long afloatCheckedAt = Long.MIN_VALUE / 2;
+    /** How often (ticks) a steered structure looks for water under its hull. */
+    private static final int AFLOAT_INTERVAL = 10;
+    /** Deck-local points along the bottom of the hull where it looks for water (up to 16). */
+    @Nullable private List<Vec3> keelPoints;
+
+    /**
+     * A steered structure with water at or just under the bottom of its hull (stage 6): a boat that
+     * floats, sways on the waves and answers the wheel. A boat out of the water (assembled on land,
+     * or run aground) stays where it is; the wheel moves it only afloat. Read from the world's own
+     * blocks on each side, so no packets.
+     */
+    public boolean isAfloat() { return afloat; }
+
+    /** Sways as it is drawn: a boat afloat, or an airship (stage 7). Not a wreck. */
+    public boolean isRocking() {
+        return helm != null && !helm.wrecked && (afloat || isAirship());
+    }
+
+    /** Lifts the structure into the air (stage 7). */
+    public boolean isAirship() { return false; }
+
+    private void updateAfloat() {
+        long now = world.getTotalWorldTime();
+        if (now - afloatCheckedAt < AFLOAT_INTERVAL) return;
+        afloatCheckedAt = now;
+        if (keelPoints == null) keelPoints = keelPoints(geometry);
+        Pose pose = getPose();
+        net.minecraft.util.math.BlockPos.MutableBlockPos p = new net.minecraft.util.math.BlockPos.MutableBlockPos();
+        boolean found = false;
+        for (Vec3 l : keelPoints) {
+            Vec3 w = pose.world(l);
+            int bx = MathHelper.floor(w.x), by = MathHelper.floor(w.y), bz = MathHelper.floor(w.z);
+            if (!world.isBlockLoaded(p.setPos(bx, by, bz))) continue;
+            for (int dy = 0; dy >= -1 && !found; dy--) {
+                p.setPos(bx, by + dy, bz);
+                found = world.getBlockState(p).getMaterial() == net.minecraft.block.material.Material.WATER;
+            }
+            if (found) break;
+        }
+        afloat = found;
+    }
+
+    /** Up to 16 points spread over the bottom layer of the hull, just inside it. */
+    private static List<Vec3> keelPoints(DeckGeometry g) {
+        List<Vec3> bottom = new ArrayList<>();
+        double minY = g.localBounds().minY;
+        for (Box b : g.localBoxes()) {
+            if (b.minY == minY) bottom.add(new Vec3((b.minX + b.maxX) / 2, minY + 0.05, (b.minZ + b.maxZ) / 2));
+        }
+        if (bottom.size() <= 16) return bottom;
+        List<Vec3> out = new ArrayList<>(16);
+        for (int i = 0; i < 16; i++) out.add(bottom.get(i * bottom.size() / 16));
+        return out;
+    }
+
+    /** The point the drawn sway turns about, deck-local: the middle of the footprint, at the hull's bottom. */
+    public Vec3 swayCentre() {
+        return new Vec3(getPivot().x, geometry.localBounds().minY, getPivot().z);
+    }
+
+    /** How the structure sways now, for drawing it and whoever stands on it. Client. */
+    public com.bglandolt.immersivevehicles.core.Waves.Sway sway(float partialTicks) {
+        if (!isRocking()) return com.bglandolt.immersivevehicles.core.Waves.NONE;
+        Vec3 c = getPose().world(getPivot());
+        double weather = world.getRainStrength(partialTicks) + world.getThunderStrength(partialTicks);
+        return com.bglandolt.immersivevehicles.core.Waves.at(world.getTotalWorldTime() + partialTicks, c.x, c.z, weather, isAirship());
+    }
+
     /** Bounds in the world now, around the turned hull. */
     public Box worldBounds() { return geometry.worldBounds(getPose()); }
 
@@ -355,6 +428,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             verified = true;
         }
         ticksExisted++;
+        if (helm != null) updateAfloat();
         prevYaw = yaw; // drawing turns from here to wherever this tick's step leaves it
         updatedThisTick = true;
         ticksSinceWorldUpdate = 0;
@@ -816,7 +890,8 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             d.pathTick++;
             long now = d.world.getTotalWorldTime();
             checkHelmsman(d, before, now);
-            if (wrecked || wheels.isEmpty()) {
+            if (wrecked || wheels.isEmpty() || (!d.isAirship() && !d.isAfloat())) {
+                // A wreck, or a boat out of the water (stage 6): the wheel moves nothing.
                 motion.stop();
                 return before;
             }
