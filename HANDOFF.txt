@@ -339,6 +339,11 @@ Stage 4, turning:
        logs facing the right way, chests with their items. Then kill the
        server mid-place (a big structure) and restart: one copy, the right
        way round, every item there.
+  T4-8 /ivdeck place a structure facing 90 where a block refuses (a
+       protected spot, or a modded block that won't place), then kill the
+       server before the next autosave and restart. Pass: no leftover
+       blocks or chest where it tried to place; the structure still moves
+       with its chest and items (the ledger now saves the place's turn).
 Stage 5, the captain's wheel (build a deck with a wheel on it, on water for
 a boat, and /ivdeck assemble it):
   T5-1 Right-click the wheel with a sword in the off hand: you take it, no
@@ -359,6 +364,9 @@ a boat, and /ivdeck assemble it):
        restart one ship, where its chunk last saved it, guard and items too.
   T5-12 /ivdeck place on a ship facing 37 degrees: it turns to a quarter
        turn by itself; place again: it goes back as blocks.
+  T5-13 Run a boat aground at about 30 degrees, and /ivdeck place it. Pass:
+       it goes back as blocks at once, on the nearest quarter turn, chests
+       full; it doesn't sit "turning" forever.
 Stage 6, boats:
   T6-1 A ship assembled on land doesn't answer the wheel; on water it does.
   T6-2 Afloat it sways gently, more in rain and thunder; people standing on
@@ -374,6 +382,13 @@ Stage 7b, crashes:
        wheel can't be taken; save and reload: still a wreck.
   T7b-2 With crashBreaksTerrain=true: the explosion breaks blocks.
   T7b-3 /forge tps with two ships sailing and five players aboard.
+  T7b-4 A big airship (20 or more wide) turning at full rate whose middle
+       grazes a treetop: it just stops, no explosion. Its far corner hitting
+       a cliff while turning: a crash.
+  T7b-5 Crash a big airship (or set off TNT beside a moving structure) and
+       watch /forge tps: no freeze at the explosion.
+  T7b-6 /ivdeck place a wreck that came down at an angle: it goes back as
+       blocks on the nearest quarter turn, chests full.
 
 STAGES 1 TO 3:
 
