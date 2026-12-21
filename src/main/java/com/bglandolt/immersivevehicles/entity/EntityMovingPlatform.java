@@ -568,6 +568,16 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         return false;
     }
 
+    /**
+     * Explosions (TNT, creepers, an airship's own crash) leave the structure entity alone. It takes
+     * no damage anyway, and vanilla would otherwise trace rays through its whole bounding box to
+     * work out its exposure: about 140,000 for a 32x16x32 ship, a long freeze for nothing.
+     */
+    @Override
+    public boolean isImmuneToExplosions() {
+        return true;
+    }
+
     @Override
     public boolean doesEntityNotTriggerPressurePlate() {
         return true;
@@ -857,9 +867,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * hurts and knocks back only). The structure's own blocks aren't world blocks, so nothing of it
      * is lost: the wreck stays as a still structure people can walk on.
      */
-    void onBlocked(Pose from, @Nullable Box[] hit) {
+    void onBlocked(Pose from, Pose to, @Nullable Box[] hit) {
         if (!isAirship() || hit == null || hit[0] == null || hit[1] != null) return;
-        double speed = helm.motion.pointSpeed(Pose.radius(geometry.localBounds(), getPivot()));
+        // The hull's speed where it met the ground, not at its fastest corner: a big airship turning
+        // at full rate whose belly grazes a treetop near its middle is a slow touch, not a crash.
+        double speed = com.bglandolt.immersivevehicles.core.Crash.hitSpeed(from, to, hit[0]);
         if (!com.bglandolt.immersivevehicles.core.Crash.isCrash(speed, IVConfig.crashSpeed)) return;
         float strength = com.bglandolt.immersivevehicles.core.Crash.strength(speed, IVConfig.crashSpeed, IVConfig.airshipTopSpeed);
         Box b = hit[0];
@@ -968,8 +980,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             Box[] hit = new Box[2];
             TerrainCollision.Result r = d.checkPoses(before, next, true, hit);
             if (r == TerrainCollision.Result.CLEAR) return next;
-            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, hit);
+            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, next, hit);
             motion.stop(); // stops at land, no bounce
+            motion.autoYaw = Double.NaN; // a turn for placing that hits something gives up (placing again retries)
             return before;
         }
 
