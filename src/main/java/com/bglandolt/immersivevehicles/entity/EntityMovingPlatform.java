@@ -806,6 +806,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     public void helmTake(EntityPlayerMP player, int x, int y, int z) {
         if (helm == null || !verified || isDead || isWrecked()) return;
+        if (immersivelibrary.api.CrowdControl.isHeld(player)) return; // pinned, swallowed or turned: no hands for a wheel
         int held = helm.wheelAt(x, y, z);
         if (held < 0) return;
         int current = getHelmsmanId();
@@ -976,6 +977,13 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
                 return before;
             }
             int k = d.getHelmsmanId() >= 0 && now - keysTime <= HelmMotion.INPUT_TIMEOUT ? keys : 0;
+            if (k != 0) {
+                // A helmsman held by Immersive Library's crowd control (pinned by a werewolf, turned into a
+                // sheep) steers nothing while held; the client stops the movement keys but not the sprint
+                // key an airship sinks with, and the keys sent just before the hold would run on.
+                Entity h = d.world.getEntityByID(d.getHelmsmanId());
+                if (h instanceof EntityPlayerMP && immersivelibrary.api.CrowdControl.isHeld((EntityPlayerMP) h)) k = 0;
+            }
             Pose next = motion.step(before, k, d.helmParams(), bow());
             if (next.origin.equals3(before.origin) && next.yaw == before.yaw) return before;
             Box hull = d.geometry.localBounds();

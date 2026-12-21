@@ -367,6 +367,10 @@ a boat, and /ivdeck assemble it):
   T5-13 Run a boat aground at about 30 degrees, and /ivdeck place it. Pass:
        it goes back as blocks at once, on the nearest quarter turn, chests
        full; it doesn't sit "turning" forever.
+  T5-14 With ToroQuest: get pinned by a werewolf (or turned into a sheep)
+       while at an airship's wheel, holding the sprint key. Pass: it stops
+       answering the wheel while you're held; a held player can't take a
+       wheel either.
 Stage 6, boats:
   T6-1 A ship assembled on land doesn't answer the wheel; on water it does.
   T6-2 Afloat it sways gently, more in rain and thunder; people standing on
