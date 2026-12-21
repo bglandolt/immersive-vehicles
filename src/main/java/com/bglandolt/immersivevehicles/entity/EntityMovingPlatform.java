@@ -850,7 +850,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * quarter turn) and stops, so it can be put back as blocks. Taking the wheel calls it off.
      */
     public boolean turnTo(double targetYaw) {
-        if (helm == null || isWrecked() || getHelmsmanId() >= 0) return false;
+        if (!canTurnItself() || getHelmsmanId() >= 0) return false;
         helm.motion.autoYaw = targetYaw;
         return true;
     }
@@ -859,9 +859,18 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public boolean isWrecked() { return dataManager.get(WRECKED); }
 
     /**
+     * Steered and able to move from its wheel now: an airship, or a boat afloat, and not a wreck.
+     * Only then can it turn itself square to be placed; a wreck or a boat aground never could, so
+     * /ivdeck place snaps it onto the nearest quarter turn instead (CommandDeck.place).
+     */
+    public boolean canTurnItself() {
+        return helm != null && !isWrecked() && !helm.wheels.isEmpty() && (isAirship() || isAfloat());
+    }
+
+    /**
      * The steered step was blocked (server). An airship whose hull meets terrain at or above
      * {@code crashSpeed} crashes (stage 7b): vanilla's own explosion goes off where it hit, as TNT
-     * would, its strength growing with the speed of the hull's fastest point, and the airship is
+     * would, its strength growing with the hull's speed where it hit, and the airship is
      * wrecked. Gentle landings, another structure, or a rider brushing something just stop it.
      * Whether the explosion breaks blocks is the config's crashBreaksTerrain (off by default: it
      * hurts and knocks back only). The structure's own blocks aren't world blocks, so nothing of it
@@ -959,8 +968,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             long now = d.world.getTotalWorldTime();
             checkHelmsman(d, before, now);
             if (d.isWrecked() || wheels.isEmpty() || (!d.isAirship() && !d.isAfloat())) {
-                // A wreck, or a boat out of the water (stage 6): the wheel moves nothing.
+                // A wreck, or a boat out of the water (stage 6): the wheel moves nothing. A turn to
+                // a quarter turn for placing is called off too, or the structure would never count
+                // as still again and could never be placed.
                 motion.stop();
+                motion.autoYaw = Double.NaN;
                 return before;
             }
             int k = d.getHelmsmanId() >= 0 && now - keysTime <= HelmMotion.INPUT_TIMEOUT ? keys : 0;

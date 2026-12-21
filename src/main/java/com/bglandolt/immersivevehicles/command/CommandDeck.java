@@ -5,6 +5,7 @@ import com.bglandolt.immersivevehicles.core.CarrySolver;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.SaveBudget;
 import com.bglandolt.immersivevehicles.core.PingPongPath;
+import com.bglandolt.immersivevehicles.core.PlaceTurn;
 import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.PoseCarry;
 import com.bglandolt.immersivevehicles.core.Box;
@@ -228,13 +229,15 @@ public class CommandDeck extends CommandBase {
         if (deck.isSteered() && !deck.getHelm().isStill()) {
             throw new CommandException("Can't place it while it moves; bring it to a stop first.");
         }
-        if (Math.abs(off) > SNAP_DEGREES && deck.turnTo(Math.round(pose.yaw / 90.0) * 90.0)) {
+        PlaceTurn.Plan plan = PlaceTurn.plan(off, SNAP_DEGREES, deck.isSteered(), deck.canTurnItself(), deck.getHelmsmanId() < 0);
+        if (plan == PlaceTurn.Plan.TURN_FIRST && deck.turnTo(Math.round(pose.yaw / 90.0) * 90.0)) {
             // A steered structure turns there by itself (the design's default), then waits.
             sender.sendMessage(new TextComponentString(String.format("Turning it %.1f degrees to the nearest quarter turn; "
                     + "place it again once it stops.", Math.abs(off))));
             return;
         }
-        if (Math.abs(off) > SNAP_DEGREES) {
+        // A wreck or a boat aground can't turn itself: it snaps onto the nearest quarter turn (PlaceTurn).
+        if (plan != PlaceTurn.Plan.PLACE) {
             throw new CommandException(String.format("Can't place it: it faces %.1f degrees off a quarter turn. "
                     + "Turn it within %.1f degrees of one first.", Math.abs(off), SNAP_DEGREES));
         }
