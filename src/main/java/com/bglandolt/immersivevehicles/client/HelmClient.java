@@ -7,7 +7,15 @@ import com.bglandolt.immersivevehicles.deck.DeckRegistry;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.net.IVNetwork;
 import com.bglandolt.immersivevehicles.net.MessageHelm;
+import com.bglandolt.immersivevehicles.IVConfig;
+import com.bglandolt.immersivevehicles.block.ModBlocks;
+import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import immersivelibrary.client.input.ClickClaims;
+import net.minecraft.block.BlockChest;
+import net.minecraft.block.BlockEnderChest;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
@@ -51,20 +59,51 @@ public final class HelmClient {
 
     static boolean claim(Minecraft mc, ClickClaims.Button button) {
         if (button != ClickClaims.Button.USE || mc.player == null || mc.player.isSpectator()) return false;
-        Hit hit = traceWheel(mc.player);
-        if (hit == null) return false;
         RayTraceResult vanilla = mc.objectMouseOver;
         Vec3d eye = mc.player.getPositionEyes(1.0F);
-        if (vanilla != null && vanilla.typeOfHit != RayTraceResult.Type.MISS && vanilla.hitVec != null
-                && vanilla.hitVec.distanceTo(eye) < hit.distance) {
-            return false; // something real is nearer under the crosshair
+        Hit hit = traceDecks(mc.player);
+        double vanillaDist = vanilla != null && vanilla.typeOfHit != RayTraceResult.Type.MISS && vanilla.hitVec != null
+                ? vanilla.hitVec.distanceTo(eye) : Double.MAX_VALUE;
+        if (hit == null || vanillaDist < hit.distance) {
+            // Nothing aboard is nearer. A captain's wheel in the world, sneaking with an empty hand:
+            // build the ship around it (asked here, so other mods' click handling can't swallow it).
+            if (vanilla != null && vanilla.typeOfHit == RayTraceResult.Type.BLOCK && IVConfig.assembleFromWheel
+                    && mc.player.isSneaking() && mc.player.getHeldItemMainhand().isEmpty()
+                    && mc.world.getBlockState(vanilla.getBlockPos()).getBlock() == ModBlocks.CAPTAINS_WHEEL) {
+                BlockPos p = vanilla.getBlockPos();
+                IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.ASSEMBLE, 0, p.getX(), p.getY(), p.getZ()));
+                mc.player.swingArm(EnumHand.MAIN_HAND);
+                return true;
+            }
+            return false;
         }
-        if (hit.deck.getHelmsmanId() == mc.player.getEntityId()) {
-            IVNetwork.CHANNEL.sendToServer(MessageHelm.release(hit.deck.getEntityId()));
-        } else {
-            IVNetwork.CHANNEL.sendToServer(MessageHelm.take(hit.deck.getEntityId(), hit.x, hit.y, hit.z));
+        EntityMovingPlatform deck = hit.deck;
+        IBlockState state = deck.getStructure().getState(hit.x, hit.y, hit.z);
+        if (state.getBlock() == ModBlocks.CAPTAINS_WHEEL && deck.isSteered() && !deck.isWrecked()) {
+            if (mc.player.isSneaking()) {
+                if (!IVConfig.assembleFromWheel || !mc.player.getHeldItemMainhand().isEmpty()) return false;
+                IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.PLACE, deck.getEntityId(), hit.x, hit.y, hit.z));
+            } else if (deck.getHelmsmanId() == mc.player.getEntityId()) {
+                IVNetwork.CHANNEL.sendToServer(MessageHelm.release(deck.getEntityId()));
+            } else {
+                IVNetwork.CHANNEL.sendToServer(MessageHelm.take(deck.getEntityId(), hit.x, hit.y, hit.z));
+            }
+            mc.player.swingArm(EnumHand.MAIN_HAND);
+            return true;
         }
-        return true;
+        if (state.getBlock() == ModBlocks.CAPTAINS_WHEEL && deck.isWrecked() && mc.player.isSneaking()
+                && IVConfig.assembleFromWheel && mc.player.getHeldItemMainhand().isEmpty()) {
+            // A wreck's wheel steers nothing, but the wreck can still be put back as blocks.
+            IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.PLACE, deck.getEntityId(), hit.x, hit.y, hit.z));
+            mc.player.swingArm(EnumHand.MAIN_HAND);
+            return true;
+        }
+        if (IVConfig.chestsAboard && !mc.player.isSneaking()
+                && (state.getBlock() instanceof BlockChest || state.getBlock() instanceof BlockEnderChest)) {
+            IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.OPEN, deck.getEntityId(), hit.x, hit.y, hit.z));
+            return true;
+        }
+        return false;
     }
 
     private static final class Hit {
@@ -73,31 +112,83 @@ public final class HelmClient {
         double distance;
     }
 
-    /** The nearest wheel along the player's look, within reach, on any structure. */
+    /**
+     * The first block of any structure along the player's look, within reach, traced in each
+     * structure's own frame (its blocks aren't world blocks), so a wheel or chest behind a wall of
+     * the same ship can't be reached through it.
+     */
     @Nullable
-    private static Hit traceWheel(EntityPlayer player) {
+    private static Hit traceDecks(EntityPlayer player) {
         Vec3d eye = player.getPositionEyes(1.0F), look = player.getLook(1.0F);
         Hit best = null;
         for (EntityMovingPlatform deck : DeckRegistry.get(player.world)) {
-            if (deck.isDead || !deck.isSteered() || deck.getHelm() == null || deck.isWrecked()) continue;
+            if (deck.isDead || !deck.hasPath()) continue;
             if (deck.getEntityBoundingBox().grow(REACH).calculateIntercept(eye, eye.add(look.scale(REACH))) == null
                     && !deck.getEntityBoundingBox().grow(REACH).contains(eye)) continue;
             Pose pose = deck.getPose();
             Vec3 e = pose.local(new Vec3(eye.x, eye.y, eye.z));
             Vec3 d = pose.localVec(new Vec3(look.x, look.y, look.z));
-            for (int[] w : deck.getHelm().wheels) {
-                double t = slab(e, d, w[0], w[1], w[2]);
-                if (t >= 0 && t <= REACH && (best == null || t < best.distance)) {
-                    best = new Hit();
-                    best.deck = deck;
-                    best.x = w[0];
-                    best.y = w[1];
-                    best.z = w[2];
-                    best.distance = t;
-                }
+            int[] cell = firstCell(deck.getStructure(), e, d, REACH);
+            if (cell == null) continue;
+            double t = slab(e, d, cell[0], cell[1], cell[2]);
+            if (t < 0) t = 0;
+            if (best == null || t < best.distance) {
+                best = new Hit();
+                best.deck = deck;
+                best.x = cell[0];
+                best.y = cell[1];
+                best.z = cell[2];
+                best.distance = t;
             }
         }
         return best;
+    }
+
+    /** First non-air cell of the structure the ray (o + t d) passes through, for t up to {@code reach}; or null. */
+    @Nullable
+    static int[] firstCell(BlockStructure s, Vec3 o, Vec3 d, double reach) {
+        double t0 = slabEnter(o, d, s.sizeX(), s.sizeY(), s.sizeZ());
+        if (t0 < 0 || t0 > reach) return null;
+        double px = o.x + d.x * t0, py = o.y + d.y * t0, pz = o.z + d.z * t0;
+        int x = clampCell(px, d.x, s.sizeX()), y = clampCell(py, d.y, s.sizeY()), z = clampCell(pz, d.z, s.sizeZ());
+        int sx = d.x > 0 ? 1 : -1, sy = d.y > 0 ? 1 : -1, sz = d.z > 0 ? 1 : -1;
+        double dx = Math.abs(d.x) < 1e-12 ? Double.MAX_VALUE : Math.abs(1 / d.x);
+        double dy = Math.abs(d.y) < 1e-12 ? Double.MAX_VALUE : Math.abs(1 / d.y);
+        double dz = Math.abs(d.z) < 1e-12 ? Double.MAX_VALUE : Math.abs(1 / d.z);
+        double nx = Math.abs(d.x) < 1e-12 ? Double.MAX_VALUE : t0 + ((sx > 0 ? x + 1 - px : px - x) * dx);
+        double ny = Math.abs(d.y) < 1e-12 ? Double.MAX_VALUE : t0 + ((sy > 0 ? y + 1 - py : py - y) * dy);
+        double nz = Math.abs(d.z) < 1e-12 ? Double.MAX_VALUE : t0 + ((sz > 0 ? z + 1 - pz : pz - z) * dz);
+        double t = t0;
+        while (t <= reach && x >= 0 && y >= 0 && z >= 0 && x < s.sizeX() && y < s.sizeY() && z < s.sizeZ()) {
+            if (s.grid().get(x, y, z) != 0) return new int[]{x, y, z};
+            if (nx <= ny && nx <= nz) { t = nx; nx += dx; x += sx; }
+            else if (ny <= nz) { t = ny; ny += dy; y += sy; }
+            else { t = nz; nz += dz; z += sz; }
+        }
+        return null;
+    }
+
+    private static int clampCell(double p, double d, int size) {
+        int c = (int) Math.floor(p);
+        if (d < 0 && p == Math.floor(p)) c--; // entering through a far face going backwards
+        return Math.max(0, Math.min(size - 1, c));
+    }
+
+    /** Where the ray enters the box (0,0,0)-(sx,sy,sz): 0 if it starts inside, -1 if it misses. */
+    static double slabEnter(Vec3 o, Vec3 d, int sx, int sy, int sz) {
+        double t0 = 0, t1 = Double.MAX_VALUE;
+        double[] os = {o.x, o.y, o.z}, ds = {d.x, d.y, d.z}, hi = {sx, sy, sz};
+        for (int i = 0; i < 3; i++) {
+            if (Math.abs(ds[i]) < 1.0E-12) {
+                if (os[i] < 0 || os[i] > hi[i]) return -1;
+                continue;
+            }
+            double a = -os[i] / ds[i], b = (hi[i] - os[i]) / ds[i];
+            t0 = Math.max(t0, Math.min(a, b));
+            t1 = Math.min(t1, Math.max(a, b));
+            if (t0 > t1) return -1;
+        }
+        return t0;
     }
 
     /** Distance along the ray (o + t d, d a unit vector) to the unit cell at (x, y, z), or -1. */

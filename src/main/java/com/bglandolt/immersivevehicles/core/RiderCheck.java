@@ -303,6 +303,21 @@ public final class RiderCheck {
         return g.worldBounds(d.poseAt(Math.max(0, now - back))).grow(CHECK_MARGIN).intersects(b);
     }
 
+    /**
+     * The server itself is moving this player somewhere else (an ender pearl, /tp, Immersive
+     * Combat's Shadow Step, a TQR town scroll, or a correction of ours): called every tick until
+     * the client has confirmed it. Forgets the path so far, so the jump is never swept as a walk
+     * through the hull and snapped back; where the player lands is still checked (not inside a
+     * block) once reports pair again.
+     */
+    public static void teleported(State s, long now) {
+        s.reports.clear();
+        s.lastChecked = null;
+        s.lastCheckedTick = Long.MIN_VALUE / 2;
+        s.lastPairedTime = now; // one report window before the loose check, as for a newcomer
+        if (s.cooldownUntil < now + 1) s.cooldownUntil = now + 1;
+    }
+
     /** Excused from vanilla's flying kick: supported recently, or just corrected onto the structure. */
     public static boolean recentlySupported(State s, long now) {
         return now - s.lastSupportedTime <= SUPPORTED_GRACE || now < s.cooldownUntil;

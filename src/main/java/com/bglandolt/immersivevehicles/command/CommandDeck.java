@@ -14,6 +14,7 @@ import com.bglandolt.immersivevehicles.deck.McBox;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import com.bglandolt.immersivevehicles.structure.StructureLedger;
+import com.bglandolt.immersivevehicles.structure.VehicleBuilder;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.CommandException;
 import net.minecraft.command.ICommandSender;
@@ -61,7 +62,7 @@ import java.util.List;
 public class CommandDeck extends CommandBase {
     private static final int SIZE = 5;
     /** A structure this close to a quarter turn (degrees) snaps onto it to be placed. */
-    static final double SNAP_DEGREES = 0.5;
+    static final double SNAP_DEGREES = VehicleBuilder.SNAP_DEGREES;
 
     @Override
     public String getName() {
@@ -208,90 +209,30 @@ public class CommandDeck extends CommandBase {
      * skip that chunk's saves without an error and its chests would go back to an old save.
      */
     static void checkSaveSize(BlockStructure s, String what) throws CommandException {
-        int bytes = s.savedBytes();
-        if (!SaveBudget.fits(bytes)) {
-            throw new CommandException(String.format("%s holds too much to save as one moving structure (%d KB of blocks "
-                    + "and chest contents, at most %d KB). Use a smaller area or fewer full chests; nothing was changed.",
-                    what, bytes / 1024, SaveBudget.MAX_STRUCTURE_BYTES / 1024));
+        try {
+            VehicleBuilder.checkSaveSize(s, what);
+        } catch (VehicleBuilder.Refused r) {
+            throw new CommandException(r.getMessage());
         }
     }
 
     private void place(ICommandSender sender) throws CommandException {
         EntityPlayerMP player = getCommandSenderAsPlayer(sender);
-        World world = player.world;
-        EntityMovingPlatform deck = nearest(world, player, 48);
+        EntityMovingPlatform deck = nearest(player.world, player, 48);
         if (deck == null) throw new CommandException("No moving structure within 48 blocks.");
-        if (!deck.isVerified()) throw new CommandException("That structure has only just loaded; try again in a moment.");
-        Pose pose = deck.getPose();
-        // Blocks only go back square to the world (stage 4): within half a degree of a quarter turn
-        // it snaps onto it; further off, it has to be turned there first.
-        double off = Pose.yawDelta(Math.round(pose.yaw / 90.0) * 90.0, pose.yaw);
-        if (deck.isSteered() && !deck.getHelm().isStill()) {
-            throw new CommandException("Can't place it while it moves; bring it to a stop first.");
+        VehicleBuilder.Placed done;
+        try {
+            done = VehicleBuilder.place(deck, null);
+        } catch (VehicleBuilder.Refused r) {
+            throw new CommandException(r.getMessage());
         }
-        PlaceTurn.Plan plan = PlaceTurn.plan(off, SNAP_DEGREES, deck.isSteered(), deck.canTurnItself(), deck.getHelmsmanId() < 0);
-        if (plan == PlaceTurn.Plan.TURN_FIRST && deck.turnTo(Math.round(pose.yaw / 90.0) * 90.0)) {
-            // A steered structure turns there by itself (the design's default), then waits.
+        if (done.at == null) {
             sender.sendMessage(new TextComponentString(String.format("Turning it %.1f degrees to the nearest quarter turn; "
-                    + "place it again once it stops.", Math.abs(off))));
+                    + "place it again once it stops.", done.turning)));
             return;
         }
-        // A wreck or a boat aground can't turn itself: it snaps onto the nearest quarter turn (PlaceTurn).
-        if (plan != PlaceTurn.Plan.PLACE) {
-            throw new CommandException(String.format("Can't place it: it faces %.1f degrees off a quarter turn. "
-                    + "Turn it within %.1f degrees of one first.", Math.abs(off), SNAP_DEGREES));
-        }
-        int quarters = (int) ((((Math.round(pose.yaw / 90.0)) % 4) + 4) % 4);
-        BlockStructure s = deck.getStructure();
-        if (s.hiddenCount() > 0) {
-            // They exist only in the structure's save: put back as blocks, they would be gone for good.
-            throw new CommandException(String.format("Can't place it: %d of its blocks come from a mod that isn't installed "
-                    + "and would be lost. It keeps them while it moves; reinstall that mod to place it.", s.hiddenCount()));
-        }
-        Pose square = pose.withYaw(quarters * 90.0);
-        BlockStructure placed = s.turned(quarters);
-        Box foot = square.worldBounds(new Box(0, 0, 0, s.sizeX(), s.sizeY(), s.sizeZ()));
-        BlockPos at = new BlockPos(Math.round(foot.minX), Math.round(foot.minY), Math.round(foot.minZ));
-        // The pose the blocks end up in: snapped to the quarter turn and to whole blocks.
-        Pose landed = square.withOrigin(square.origin.add(new Vec3(at.getX() - foot.minX, at.getY() - foot.minY, at.getZ() - foot.minZ)));
-        BlockPos blocked = placed.findObstruction(world, at);
-        if (blocked != null) {
-            throw new CommandException(String.format("Can't place it: something is in the way at %d %d %d.",
-                    blocked.getX(), blocked.getY(), blocked.getZ()));
-        }
-        // Whoever is aboard moves by the same small step (rounding, and the snap onto the quarter
-        // turn), so they stay where they stood on it.
-        AxisAlignedBB near = McBox.toMc(deck.worldBounds()).grow(1, 4, 1);
-        List<Entity> aboard = new ArrayList<>();
-        for (Entity e : world.getEntitiesWithinAABBExcludingEntity(deck, near)) {
-            if (e.isRiding() || e instanceof EntityMovingPlatform) continue;
-            if (PoseCarry.isOnOrAbove(deck.getGeometry(), pose, McBox.of(e.getEntityBoundingBox()), CarrySolver.AIR_CARRY_HEIGHT)) {
-                aboard.add(e);
-            }
-        }
-        // The ledger says PLACED before a block is set; if a block is refused anyway, everything is
-        // taken back out and it keeps moving, untouched (LedgerDriver.place).
-        StructureLedger ledger = StructureLedger.get(world);
-        if (ledger == null) throw new CommandException("No ledger for this world.");
-        boolean ok = quarters == 0 ? ledger.place(deck, at) : ledger.placeTurned(deck, at, placed, quarters);
-        if (!ok) {
-            BlockStructure.PlaceResult result = ledger.lastPlace(deck);
-            throw new CommandException(String.format("Couldn't place it (%d blocks and %d chest-like blocks refused, "
-                    + "perhaps a protected area). It's still moving, with everything in it.",
-                    result == null ? 0 : result.failedBlocks, result == null ? 0 : result.failedTiles));
-        }
-        float turn = (float) Pose.yawDelta(pose.yaw, landed.yaw);
-        for (Entity e : aboard) {
-            Vec3 to = landed.world(pose.local(new Vec3(e.posX, e.posY, e.posZ)));
-            if (e instanceof EntityPlayerMP) {
-                ((EntityPlayerMP) e).connection.setPlayerLocation(to.x, to.y, to.z, e.rotationYaw + turn, e.rotationPitch);
-            } else {
-                e.rotationYaw += turn;
-                e.setPositionAndUpdate(to.x, to.y, to.z);
-            }
-        }
         sender.sendMessage(new TextComponentString(String.format("Placed %d blocks at %d %d %d.",
-                s.blockCount(), at.getX(), at.getY(), at.getZ())));
+                done.blocks, done.at.getX(), done.at.getY(), done.at.getZ())));
     }
 
     private void clear(ICommandSender sender, String[] args) throws CommandException {

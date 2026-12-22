@@ -83,6 +83,10 @@ public final class RiderSyncServer {
             EntityPlayerMP mp = (EntityPlayerMP) p;
             if (!RiderCheck.isNear(view, new Vec3(p.posX, p.posY, p.posZ), p.width, p.height, lagTicks(mp))) continue;
             RiderCheck.State s = deck.riders.computeIfAbsent(p.getEntityId(), k -> new RiderCheck.State(now));
+            if (awaitingTeleport(mp)) {
+                RiderCheck.teleported(s, now); // the server moved them: a jump, not a walk through the hull
+                continue;
+            }
             RiderCheck.Result r = RiderCheck.check(view, s, now, new Vec3(p.posX, p.posY, p.posZ), p.width, p.height, lagTicks(mp));
             if (r.action == RiderCheck.Action.CORRECT) correct(deck, mp, s, r);
         }
@@ -105,6 +109,34 @@ public final class RiderSyncServer {
         if (s.recentCorrections == 5) {
             ImmersiveVehicles.LOG.warn("{} was moved out of a moving structure 5 times in 10 seconds ({}). "
                     + "Possible lag, a desync bug, or a modified client.", p.getName(), r.kind);
+        }
+    }
+
+    private static java.lang.reflect.Field targetPos;
+    private static boolean targetPosLookupDone;
+
+    /**
+     * True while the server has moved this player (setPlayerLocation: pearls, /tp, other mods'
+     * teleports) and the client hasn't confirmed it yet: vanilla's NetHandlerPlayServer.targetPos
+     * is set then and its movement packets are ignored.
+     */
+    static boolean awaitingTeleport(EntityPlayerMP p) {
+        if (!targetPosLookupDone) {
+            targetPosLookupDone = true;
+            try {
+                targetPos = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+                        net.minecraft.network.NetHandlerPlayServer.class, "targetPos", "field_184362_y");
+            } catch (Exception e) {
+                ImmersiveVehicles.LOG.warn("NetHandlerPlayServer.targetPos not found; a teleport across a moving structure "
+                        + "may be snapped back", e);
+            }
+        }
+        if (targetPos == null || p.connection == null) return false;
+        try {
+            return targetPos.get(p.connection) != null;
+        } catch (IllegalAccessException e) {
+            targetPos = null;
+            return false;
         }
     }
 

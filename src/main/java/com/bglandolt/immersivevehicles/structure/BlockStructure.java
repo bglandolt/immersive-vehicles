@@ -121,6 +121,20 @@ public final class BlockStructure {
 
     public int blockCount() { return grid.countFilled(); }
 
+    /**
+     * The saved tile entity data of one cell, made empty if it has none (a chest from a .rcst file
+     * saved without contents), for a chest aboard (StructureChest) to read and write in place. Server.
+     */
+    public NBTTagCompound tileForEdit(int x, int y, int z) {
+        return tiles.computeIfAbsent(grid.index(x, y, z), k -> new NBTTagCompound());
+    }
+
+    /** The saved tile entity data of one cell, or null. Server. */
+    @Nullable
+    public NBTTagCompound tileAt(int x, int y, int z) {
+        return tiles.get(grid.index(x, y, z));
+    }
+
     // ------------------------------------------------------------------ collision
 
     /** Far below the world, where every block reads as air: collision shapes are built there. */
@@ -227,6 +241,18 @@ public final class BlockStructure {
      */
     @Nullable
     public static BlockStructure capture(World world, BlockPos a, BlockPos b, BlockPos[] originOut, CaptureReport report) {
+        return capture(world, a, b, null, originOut, report);
+    }
+
+    /**
+     * As {@link #capture(World, BlockPos, BlockPos, BlockPos[], CaptureReport)}, taking only the
+     * positions in {@code only} (packed with {@link com.bglandolt.immersivevehicles.core.FloodFill#pack}),
+     * when it isn't null: a ship found from its wheel, without the ground around it. A door or bed
+     * whose other half isn't among them is refused, as one whose other half is outside the area.
+     */
+    @Nullable
+    public static BlockStructure capture(World world, BlockPos a, BlockPos b, @Nullable java.util.Set<Long> only,
+                                         BlockPos[] originOut, CaptureReport report) {
         BlockPos min = new BlockPos(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()));
         BlockPos max = new BlockPos(Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
         BlockGrid g = new BlockGrid(max.getX() - min.getX() + 1, max.getY() - min.getY() + 1, max.getZ() - min.getZ() + 1);
@@ -234,6 +260,7 @@ public final class BlockStructure {
         Map<IBlockState, Integer> numbers = new HashMap<>();
         Map<BlockPos, NBTTagCompound> rawTiles = new HashMap<>();
         for (BlockPos.MutableBlockPos p : BlockPos.getAllInBoxMutable(min, max)) {
+            if (only != null && !only.contains(com.bglandolt.immersivevehicles.core.FloodFill.pack(p.getX(), p.getY(), p.getZ()))) continue;
             IBlockState state = world.getBlockState(p);
             Block block = state.getBlock();
             if (block.isAir(state, world, p)) continue;
@@ -247,6 +274,12 @@ public final class BlockStructure {
             }
             String[] what = {""};
             BlockPos other = otherHalf(world, p, state, what);
+            if (other != null && only != null && !other.equals(p)
+                    && !only.contains(com.bglandolt.immersivevehicles.core.FloodFill.pack(other.getX(), other.getY(), other.getZ()))) {
+                report.problem = p.toImmutable();
+                report.problemWhat = what[0];
+                return null;
+            }
             if (other != null && (other.equals(p) || other.getX() < min.getX() || other.getY() < min.getY() || other.getZ() < min.getZ()
                     || other.getX() > max.getX() || other.getY() > max.getY() || other.getZ() > max.getZ())) {
                 report.problem = p.toImmutable();
