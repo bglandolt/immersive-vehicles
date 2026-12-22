@@ -7,7 +7,13 @@ import net.minecraft.block.state.BlockFaceShape;
 import net.minecraft.block.state.BlockStateContainer;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.creativetab.CreativeTabs;
+import com.bglandolt.immersivevehicles.IVConfig;
+import com.bglandolt.immersivevehicles.structure.ShipYard;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.text.TextComponentString;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.Mirror;
 import net.minecraft.util.Rotation;
@@ -64,6 +70,27 @@ public class BlockCaptainsWheel extends BlockHorizontal {
     @Override
     protected BlockStateContainer createBlockState() {
         return new BlockStateContainer(this, FACING);
+    }
+
+    /**
+     * Sneak and right-click with an empty hand (vanilla only calls this then, when sneaking): the
+     * ship joined to this wheel becomes a moving structure (ShipYard.assembleFromWheel). The answer
+     * shows above the hotbar, never in chat. Off with {@code wheelAssembly}.
+     */
+    @Override
+    public boolean onBlockActivated(World world, BlockPos pos, IBlockState state, EntityPlayer player, EnumHand hand,
+                                    EnumFacing facing, float hitX, float hitY, float hitZ) {
+        if (!IVConfig.wheelAssembly || !player.isSneaking() || hand != EnumHand.MAIN_HAND) return false;
+        if (world.isRemote) return true;
+        if (!(player instanceof EntityPlayerMP) || immersivelibrary.api.CrowdControl.isHeld(player)) return true;
+        String said;
+        try {
+            said = ShipYard.assembleFromWheel(world, pos, (EntityPlayerMP) player);
+        } catch (ShipYard.Refused e) {
+            said = e.getMessage();
+        }
+        player.sendStatusMessage(new TextComponentString(said), true);
+        return true;
     }
 
     @Override

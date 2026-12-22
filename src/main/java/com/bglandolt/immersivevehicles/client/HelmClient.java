@@ -51,7 +51,7 @@ public final class HelmClient {
 
     static boolean claim(Minecraft mc, ClickClaims.Button button) {
         if (button != ClickClaims.Button.USE || mc.player == null || mc.player.isSpectator()) return false;
-        Hit hit = traceWheel(mc.player);
+        Hit hit = traceWheel(mc.player, mc.player.isSneaking());
         if (hit == null) return false;
         RayTraceResult vanilla = mc.objectMouseOver;
         Vec3d eye = mc.player.getPositionEyes(1.0F);
@@ -59,7 +59,10 @@ public final class HelmClient {
                 && vanilla.hitVec.distanceTo(eye) < hit.distance) {
             return false; // something real is nearer under the crosshair
         }
-        if (hit.deck.getHelmsmanId() == mc.player.getEntityId()) {
+        if (mc.player.isSneaking()) {
+            // Sneak and right-click: put the ship back as blocks (the server checks it is still).
+            IVNetwork.CHANNEL.sendToServer(MessageHelm.dock(hit.deck.getEntityId(), hit.x, hit.y, hit.z));
+        } else if (hit.deck.getHelmsmanId() == mc.player.getEntityId()) {
             IVNetwork.CHANNEL.sendToServer(MessageHelm.release(hit.deck.getEntityId()));
         } else {
             IVNetwork.CHANNEL.sendToServer(MessageHelm.take(hit.deck.getEntityId(), hit.x, hit.y, hit.z));
@@ -73,13 +76,13 @@ public final class HelmClient {
         double distance;
     }
 
-    /** The nearest wheel along the player's look, within reach, on any structure. */
+    /** The nearest wheel along the player's look, within reach, on any structure (wrecks only when asked: they can be put back, not steered). */
     @Nullable
-    private static Hit traceWheel(EntityPlayer player) {
+    private static Hit traceWheel(EntityPlayer player, boolean wrecksToo) {
         Vec3d eye = player.getPositionEyes(1.0F), look = player.getLook(1.0F);
         Hit best = null;
         for (EntityMovingPlatform deck : DeckRegistry.get(player.world)) {
-            if (deck.isDead || !deck.isSteered() || deck.getHelm() == null || deck.isWrecked()) continue;
+            if (deck.isDead || !deck.isSteered() || deck.getHelm() == null || (deck.isWrecked() && !wrecksToo)) continue;
             if (deck.getEntityBoundingBox().grow(REACH).calculateIntercept(eye, eye.add(look.scale(REACH))) == null
                     && !deck.getEntityBoundingBox().grow(REACH).contains(eye)) continue;
             Pose pose = deck.getPose();

@@ -57,6 +57,29 @@ public final class IVConfig {
     @Config.Comment({"Whether an airship crash's explosion breaks blocks, as TNT does. Off: it only hurts and knocks back."})
     public static boolean crashBreaksTerrain = false;
 
+    @Config.Comment({"Sneak and right-click a captain's wheel placed in the world, with an empty hand, to turn every block",
+            "joined to it into a ship steered from it; sneak and right-click the wheel of a still ship to put it back as",
+            "blocks. Off: only the /ivdeck commands make or place structures."})
+    public static boolean wheelAssembly = true;
+
+    @Config.Comment({"Most blocks a ship made from its wheel may have. The fill stops at air, water and the",
+            "assemblyStopBlocks; a ship that touches a pier, wall or tree goes past this and is refused."})
+    @Config.RangeInt(min = 1, max = 32768)
+    public static int maxAssemblyBlocks = 4096;
+
+    @Config.Comment({"Blocks a ship made from its wheel never takes along, by registry name: the ground it was built on.",
+            "Air, liquids and unbreakable blocks are never taken either."})
+    public static String[] assemblyStopBlocks = {
+            "minecraft:grass", "minecraft:dirt", "minecraft:stone", "minecraft:sand", "minecraft:gravel",
+            "minecraft:sandstone", "minecraft:red_sandstone", "minecraft:clay", "minecraft:hardened_clay",
+            "minecraft:stained_hardened_clay", "minecraft:mycelium", "minecraft:farmland", "minecraft:grass_path",
+            "minecraft:snow", "minecraft:snow_layer", "minecraft:ice", "minecraft:packed_ice", "minecraft:netherrack",
+            "minecraft:soul_sand", "minecraft:end_stone", "minecraft:tallgrass", "minecraft:double_plant",
+            "minecraft:red_flower", "minecraft:yellow_flower", "minecraft:leaves", "minecraft:leaves2",
+            "minecraft:waterlily", "minecraft:reeds", "minecraft:cactus",
+            "minecraft:coal_ore", "minecraft:iron_ore", "minecraft:gold_ore", "minecraft:diamond_ore",
+            "minecraft:redstone_ore", "minecraft:lapis_ore", "minecraft:emerald_ore"};
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}

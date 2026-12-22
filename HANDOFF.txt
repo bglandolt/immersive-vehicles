@@ -394,6 +394,30 @@ Stage 7b, crashes:
   T7b-6 /ivdeck place a wreck that came down at an angle: it goes back as
        blocks on the nearest quarter turn, chests full.
 
+SHIPS FROM THE WHEEL, IN SURVIVAL (Dec 22, branch claude/wheel-assembly; config
+wheelAssembly, on by default). No commands needed: build a ship with a
+captain's wheel on it, then sneak and right-click the wheel with an empty
+hand. Every block joined to the wheel face to face comes along; the fill
+stops at air, water, unbreakable blocks and assemblyStopBlocks (natural
+ground, plants, ores). Too wide (maxStructureSize) or too many blocks
+(maxAssemblyBlocks, 4096) is refused and nothing changes. Answers show above
+the hotbar, never in chat.
+- W1: a 7x3 plank hull on water with a wheel and a chest. Sneak-right-click
+  the wheel. Pass: it is a ship, the water stays, the chest's items come along;
+  right-click the wheel to steer it.
+- W2: the same hull touching a stone pier. Pass: refused (too many or too
+  wide), nothing moved; break the joining block and it works.
+- W3: sail it, stop, sneak-right-click the wheel. Pass: it goes back as
+  blocks at the nearest quarter turn (it turns square by itself first if it is
+  a little off; sneak-right-click again once it stops); chest items there once.
+- W4: a ship with a door or bed only half joined to it (its other half on the
+  pier). Pass: refused, naming the block.
+- W5: in spawn protection or adventure mode. Pass: refused, nothing moved.
+- W6: a crashed airship (a wreck): sneak-right-click its wheel. Pass: it goes
+  back as blocks (a wreck can be taken apart, never steered).
+- W7: wheelAssembly off in the server config. Pass: sneak-right-click does
+  nothing; /ivdeck still works.
+
 STAGES 1 TO 3:
 
 Setup: creative or op. Fly a few blocks up into open air first: decks now

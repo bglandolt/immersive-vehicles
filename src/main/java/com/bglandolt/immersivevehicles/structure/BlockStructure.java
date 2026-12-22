@@ -227,6 +227,17 @@ public final class BlockStructure {
      */
     @Nullable
     public static BlockStructure capture(World world, BlockPos a, BlockPos b, BlockPos[] originOut, CaptureReport report) {
+        return capture(world, a, b, originOut, report, null);
+    }
+
+    /**
+     * As {@link #capture(World, BlockPos, BlockPos, BlockPos[], CaptureReport)}, taking only the
+     * positions {@code include} accepts (a ship filled from its wheel, not everything in its box).
+     * The other half of a door or bed must be included too.
+     */
+    @Nullable
+    public static BlockStructure capture(World world, BlockPos a, BlockPos b, BlockPos[] originOut, CaptureReport report,
+                                         @Nullable java.util.function.Predicate<BlockPos> include) {
         BlockPos min = new BlockPos(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()));
         BlockPos max = new BlockPos(Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
         BlockGrid g = new BlockGrid(max.getX() - min.getX() + 1, max.getY() - min.getY() + 1, max.getZ() - min.getZ() + 1);
@@ -234,6 +245,7 @@ public final class BlockStructure {
         Map<IBlockState, Integer> numbers = new HashMap<>();
         Map<BlockPos, NBTTagCompound> rawTiles = new HashMap<>();
         for (BlockPos.MutableBlockPos p : BlockPos.getAllInBoxMutable(min, max)) {
+            if (include != null && !include.test(p)) continue;
             IBlockState state = world.getBlockState(p);
             Block block = state.getBlock();
             if (block.isAir(state, world, p)) continue;
@@ -247,7 +259,7 @@ public final class BlockStructure {
             }
             String[] what = {""};
             BlockPos other = otherHalf(world, p, state, what);
-            if (other != null && (other.equals(p) || other.getX() < min.getX() || other.getY() < min.getY() || other.getZ() < min.getZ()
+            if (other != null && (other.equals(p) || (include != null && !include.test(other)) || other.getX() < min.getX() || other.getY() < min.getY() || other.getZ() < min.getZ()
                     || other.getX() > max.getX() || other.getY() > max.getY() || other.getZ() > max.getZ())) {
                 report.problem = p.toImmutable();
                 report.problemWhat = what[0];

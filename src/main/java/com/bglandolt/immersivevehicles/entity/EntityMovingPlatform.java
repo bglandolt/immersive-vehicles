@@ -809,24 +809,53 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (immersivelibrary.api.CrowdControl.isHeld(player)) return; // pinned, swallowed or turned: no hands for a wheel
         int held = helm.wheelAt(x, y, z);
         if (held < 0) return;
-        int current = getHelmsmanId();
-        if (current >= 0 && current != player.getEntityId()) {
-            Entity other = world.getEntityByID(current);
-            if (other != null && !other.isDead) return; // someone else is at the wheel
-        }
-        Pose pose = getPose();
-        Vec3 eye = pose.local(new Vec3(player.posX, player.posY + player.getEyeHeight(), player.posZ));
-        double dx = eye.x - (x + 0.5), dy = eye.y - (y + 0.5), dz = eye.z - (z + 0.5);
-        if (dx * dx + dy * dy + dz * dz > Helm.TAKE_REACH * Helm.TAKE_REACH) return;
-        RiderCheck.State st = riders.get(player.getEntityId());
-        boolean onIt = PoseCarry.isOnOrAbove(geometry, pose, McBox.of(player.getEntityBoundingBox()), 2.0)
-                || (st != null && RiderCheck.recentlySupported(st, world.getTotalWorldTime()));
-        if (!onIt) return;
+        if (someoneElseAtWheel(player)) return;
+        if (!withinWheelReach(player, x, y, z)) return;
         helm.heldWheel = held;
         helm.keys = 0;
         helm.unsupportedSince = -1;
         helm.motion.autoYaw = Double.NaN;
         dataManager.set(HELMSMAN, player.getEntityId());
+    }
+
+    private boolean someoneElseAtWheel(EntityPlayerMP player) {
+        int current = getHelmsmanId();
+        if (current >= 0 && current != player.getEntityId()) {
+            Entity other = world.getEntityByID(current);
+            return other != null && !other.isDead;
+        }
+        return false;
+    }
+
+    /** The player stands on this structure and can reach its deck-local cell (x, y, z) in its current frame. Server. */
+    private boolean withinWheelReach(EntityPlayerMP player, int x, int y, int z) {
+        Pose pose = getPose();
+        Vec3 eye = pose.local(new Vec3(player.posX, player.posY + player.getEyeHeight(), player.posZ));
+        double dx = eye.x - (x + 0.5), dy = eye.y - (y + 0.5), dz = eye.z - (z + 0.5);
+        if (dx * dx + dy * dy + dz * dz > Helm.TAKE_REACH * Helm.TAKE_REACH) return false;
+        RiderCheck.State st = riders.get(player.getEntityId());
+        return PoseCarry.isOnOrAbove(geometry, pose, McBox.of(player.getEntityBoundingBox()), 2.0)
+                || (st != null && RiderCheck.recentlySupported(st, world.getTotalWorldTime()));
+    }
+
+    /**
+     * Sneak and right-click on the wheel at deck-local (x, y, z) (config wheelAssembly): the ship goes
+     * back into the world as blocks if it is still, or turns square first (ShipYard.place). Same
+     * checks as taking the wheel, and nobody else may be at it. The answer shows above the hotbar.
+     * Server.
+     */
+    public void helmDock(EntityPlayerMP player, int x, int y, int z) {
+        if (!IVConfig.wheelAssembly || helm == null || !verified || isDead) return;
+        if (immersivelibrary.api.CrowdControl.isHeld(player)) return;
+        if (helm.wheelAt(x, y, z) < 0 || someoneElseAtWheel(player) || !withinWheelReach(player, x, y, z)) return;
+        if (getHelmsmanId() == player.getEntityId()) releaseHelm();
+        String said;
+        try {
+            said = com.bglandolt.immersivevehicles.structure.ShipYard.place(world, this, player, new boolean[1]);
+        } catch (com.bglandolt.immersivevehicles.structure.ShipYard.Refused e) {
+            said = e.getMessage();
+        }
+        player.sendStatusMessage(new net.minecraft.util.text.TextComponentString(said), true);
     }
 
     /** The player lets go of the wheel (sneak, or a second right-click on it). Server. */

@@ -15,7 +15,7 @@ import net.minecraftforge.fml.common.network.simpleimpl.MessageContext;
  * sent when they change and every 5 ticks; the server alone moves the structure from them.
  */
 public class MessageHelm implements IMessage {
-    public static final byte TAKE = 0, RELEASE = 1, INPUT = 2;
+    public static final byte TAKE = 0, RELEASE = 1, INPUT = 2, DOCK = 3;
 
     byte kind;
     int deckId;
@@ -31,6 +31,13 @@ public class MessageHelm implements IMessage {
         m.x = x;
         m.y = y;
         m.z = z;
+        return m;
+    }
+
+    /** Sneak and right-click on a wheel: put the still ship back as blocks (ShipYard.place). */
+    public static MessageHelm dock(int deckId, int x, int y, int z) {
+        MessageHelm m = take(deckId, x, y, z);
+        m.kind = DOCK;
         return m;
     }
 
@@ -53,7 +60,7 @@ public class MessageHelm implements IMessage {
     public void toBytes(ByteBuf buf) {
         buf.writeByte(kind);
         buf.writeInt(deckId);
-        if (kind == TAKE) {
+        if (kind == TAKE || kind == DOCK) {
             buf.writeShort(x);
             buf.writeShort(y);
             buf.writeShort(z);
@@ -66,7 +73,7 @@ public class MessageHelm implements IMessage {
     public void fromBytes(ByteBuf buf) {
         kind = buf.readByte();
         deckId = buf.readInt();
-        if (kind == TAKE) {
+        if (kind == TAKE || kind == DOCK) {
             x = buf.readShort();
             y = buf.readShort();
             z = buf.readShort();
@@ -86,6 +93,7 @@ public class MessageHelm implements IMessage {
                 if (m.kind == TAKE) deck.helmTake(player, m.x, m.y, m.z);
                 else if (m.kind == RELEASE) deck.helmRelease(player);
                 else if (m.kind == INPUT) deck.helmInput(player, m.keys);
+                else if (m.kind == DOCK) deck.helmDock(player, m.x, m.y, m.z);
             });
             return null;
         }
