@@ -1,22 +1,91 @@
-HANDOFF: moving-structure engine (stages 1, 1b, 2, 3, review items 2, 3, 4)
+HANDOFF: moving-structure engine (stages 1 to 8)
 ============================================================================
-For the Claude on the user's PC. Written Dec 16, 2026, updated Dec 19, 2026.
-Dec 19: PR #4's chunk-writer fix taken over onto PR #1's code, plus fixes for
-the four smaller problems its review listed (section 5 tests aj-an, section 7
-item g). Then PR #5 (mobs and items aboard never fall through) taken over,
-and the crash rebuild now goes where the riders were saved (tests ao-av,
-item h).
-Latest commits: review items 2 (server checks riders, no longer trusts the
-client), 3 (crash-safe ledger v2: no lost or duplicated blocks or chests,
-with fixes from two integration reviews) and 4, first version (structures
-stop at terrain and at each other, and turn back). PR #1 merge checklist,
-item by item, is in section 7: what the headless tests prove and what only
-your compile and in-game tests can.
-Stages are in PLAN.md. Each stage is its own git commit, so you can build and
-test one at a time (git log; git checkout <commit>).
+For you and the Claude on your PC. Updated Dec 22, 2026.
+Dec 22: the whole mod now compiles against real Forge (first time) and 143
+headless tests pass. Added: building and docking a ship from its captain's
+wheel in survival, chests usable aboard, teleports kept, no spawns inside a
+hull, the camera tilting with the deck, and review fixes (REVIEW.md).
+Section A is the one list to run in one sitting. Sections 5 and 7 keep the
+older per-stage tests for detail; you don't need to run them separately.
+
+A. ONE-SITTING IN-GAME TEST (do these in order; stop at the first failure)
+---------------------------------------------------------------------------
+Setup: build Immersive Library (../immersive-library, ./gradlew build), then
+this mod (./gradlew build). Copy both jars into a 1.12.2 Forge 2860 instance
+with Immersive Combat (and, for steps 24-27, ToroQuest Revamped and Immersive
+Spawning). A creative test world, flat or with an ocean nearby.
+
+ 1. Start a DEDICATED server with only Library + Vehicles. Pass: it starts, no
+    error mentioning immersivevehicles in the log. Join it from a client.
+ 2. /ivdeck spawn 16 0.1 forward: stand, walk, jump, sprint-jump on the 5x5
+    deck for a minute. Pass: no sliding, sinking, falling through, or snapping
+    back. Not kicked for flying after 5 seconds.
+ 3. /ivdeck spawn 2 0.02 forward 90: same while it swings. Pass: the view
+    turns smoothly with it; nobody slides.
+ 4. Build a small boat on water: a hull of planks (5 wide, 9 long), a captain's
+    wheel on it (craft: sticks around spruce planks; facing = the bow), a
+    chest with a few items, stairs, a fence. Sneak + right-click the wheel with
+    an empty hand. Pass: "The ship (N blocks) is ready" on the action bar; the
+    boat is the same blocks, the water and the sea floor stayed behind.
+ 5. Build a raft touching a big pier or the shore cliff, try step 4. Pass:
+    refused ("touching a building or a tree?"), nothing changed.
+ 6. Right-click the wheel (sword in hand, Immersive Combat loaded). Pass: you
+    take it, no swing. W/S/A/D steer and set speed, you stay standing, mouse
+    look is free. Sneak lets go.
+ 7. Sail a full circle, then into the shore. Pass: riders turn with it; it
+    stops at the shore, nobody is pushed in.
+ 8. Watch it sway in clear weather, then /weather thunder. Pass: gentle sway,
+    bigger in storms; people aboard stay standing and are drawn with the deck;
+    your own view tilts a little (cameraSway 0.5). Is the tilt the right way
+    round? (Lean left when the deck rolls left.)
+ 9. While sailing, right-click the chest. Pass: it opens and stays open while
+    you ride; it's drawn as a chest (not invisible). Take an item, put one in.
+10. A second player opens the same chest at the same time. Pass: both see the
+    same items; moving items on one shows on the other; nothing doubles.
+11. Walk 7 blocks away from the open chest while aboard. Pass: it closes.
+12. Stop the boat, sneak + right-click the wheel. Pass: it turns square if it
+    wasn't, then (again) goes back to blocks; the chest has exactly what you
+    left in it; you stand where you stood.
+13. Build an airship: a gondola with a wheel and a balloon of wool (at least a
+    fifth of the blocks), on land, sneak + right-click the wheel. Take the
+    wheel: jump rises, sprint sinks, W/S/A/D fly. Land it slowly: it stops.
+14. Fly it into a hill at full speed. Pass: an explosion where it hit, you are
+    hurt like near TNT, the death message (if any) names you, no blocks broken
+    (crashBreaksTerrain false). The wreck stays, walkable, the wheel dead.
+    Sneak + right-click its wheel: it goes back as blocks.
+15. Ender pearl and /tp across a moving deck's wall, and from deck to shore.
+    Pass: you land where you aimed, never snapped back.
+16. Sail with a chest you've changed, then kill the server process (not
+    /stop) 10 s after an autosave (/save-all). Restart. Pass: one boat, the
+    chest holds what it held at that save (as any vanilla chest would).
+17. /ivdeck assemble a 10x3x10 area, then kill the server mid-command (big
+    area). Restart. Pass: one copy only, blocks or ship, never both or none.
+18. Save and quit mid-voyage; reload. Pass: the boat is where it was, still.
+19. /ivdeck load <a .rcst file> (copy one into config/immersivevehicles/
+    structures). Pass: it appears in front of you; chests keep contents.
+20. Night, survival, on a big moving ship next to a dark area. Pass: no mob
+    spawns inside the hull blocks.
+21. A zombie and a skeleton aboard, then you aboard. Pass: they come for you
+    across the deck; none falls through.
+22. Second client with 300 ms of added lag walks the deck during a turn.
+    Pass: the first client sees them fixed to the deck, no jitter.
+23. /forge tps with two ships sailing and players aboard. Pass: no visible
+    TPS drop vs. none sailing.
+With ToroQuest and Immersive Spawning:
+24. Get pinned by a werewolf (or turned into a sheep) at the wheel. Pass: the
+    ship coasts to a stop; you can't steer, build, dock or open chests held.
+25. A TQR guard and archer aboard fighting a zombie. Pass: they fight with their
+    own AI (archers keep distance), nobody falls through.
+26. Shadow Step (Immersive Combat) behind a mob on a moving deck. Pass: you
+    end up behind it, not snapped back.
+27. Build a ship inside a TQR village. Note whether the village reacts to the
+    blocks taken (Break events are posted); say if it shouldn't.
 
 0. WHAT IS AND ISN'T COMPILED
 -----------------------------
+Dec 22: EVERYTHING COMPILES against Forge 14.23.5.2860 (ForgeGradle 3.0.197,
+Java 8), with Immersive Library main d9797b4 built here; 143 tests pass.
+The notes below are from before that, kept for history.
 - COMPILED AND TESTED HERE: everything under src/main/java/.../core/
   (Box, Vec3, DeckGeometry, PingPongPath, CarrySolver, RemoteRiders, BlockGrid, NbtReader, RcstReader,
   PlayerDeckCheck, RiderCheck, LedgerRules, LedgerDriver, TerrainCollision,
@@ -40,6 +109,10 @@ stays 0.0.0-dev until a public release.
   ./gradlew build         (jar in build/libs/)
   ./gradlew runClient     (runServer for a dedicated server; or the IDE run configs
                           from ./gradlew genEclipseRuns / genIntellijRuns)
+
+In a cloud session: the session's huge environment kills the Gradle 4.9
+daemon; run gradlew under `env -i` with HOME, PATH, JAVA_HOME (Java 8) and the
+proxy in JAVA_TOOL_OPTIONS only, and -PimmersiveLibraryDir=<library build/libs>.
 
 The wrapper is Gradle 4.9. If the wrapper jar gives trouble, regenerate it with
 any local Gradle: `gradle wrapper --gradle-version 4.9`.

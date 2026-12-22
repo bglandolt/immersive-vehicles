@@ -92,6 +92,11 @@ public final class IVConfig {
             "(ToroQuest guards and archers, Immersive Spawning's ambushers) is left alone."})
     public static boolean steerModdedMobs = false;
 
+    @Config.Comment({"How much your own first-person view tilts with a swaying boat or airship you stand on (client):",
+            "0 keeps the view level, 1 tilts it as much as the deck is drawn tilting."})
+    @Config.RangeDouble(min = 0, max = 1)
+    public static double cameraSway = 0.5;
+
     @Config.Comment({"No mob spawns inside a moving structure's blocks (natural spawning and spawners)."})
     public static boolean noSpawnsInsideStructures = true;
 

@@ -1,6 +1,6 @@
 # Plan: from a walkable platform to a sailing .rcst ship
 
-Written Dec 17, 2026. Plan only: nothing here is built yet except stage 1.
+Written Dec 17, 2026. Dec 22: every stage below is built and the whole mod compiles against Forge (143 headless tests pass); nothing has run in Minecraft yet. REVIEW.md has the state, risks and what is left; HANDOFF.txt section A is the in-game test.
 
 ## Main goal (from the user)
 
@@ -52,7 +52,8 @@ Each stage ends with something you can test in-game. Later stages may change as 
 | 6 | **Floating and rocking** (built Dec 20, not yet compiled; headless-tested) | A steered structure with water under its hull is a boat: it answers the wheel only afloat, and sways (heave, pitch, roll, gentle, bigger in rain and thunder) while people stay standing. It floats at the height it was built at | Tilted floors don't exist in vanilla collision: the sway is drawn, the floor stays level, riders are drawn lifted with it |
 | 7 | **Airships** (built Dec 20, not yet compiled) | A steered structure that is at least a fifth wool (`liftBlocks`, `liftShare`) is an airship: it holds its height in the air, sways gently, and the wheel flies it, jump to rise and the sprint key to sink | Mostly stage 5 and 6 work reused |
 | 7b | **Crashing** (built Dec 20, not yet compiled; headless-tested) | Fly an airship into the ground or a hill at `crashSpeed` (0.12) or faster and vanilla's explosion goes off where it hit, from a small pop up to TNT at top speed; it is left a still wreck you can walk on, its wheel dead. Slower landings just stop it. It breaks no blocks unless `crashBreaksTerrain` is on | Decided: no terrain damage by default, a config option |
-| 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
+| 8 | **Saving and safety** (built: the crash-safe ledger, Dec 18-21; chest backups Dec 22) | Vehicles survive restarts and crashes and respect size limits. Decided Dec 22: no forced chunk loading; a ship waits at the edge of loaded chunks (a player aboard keeps them loaded) | Lost vehicles: the ledger keeps a recovery copy |
+| 5b | **Build and dock in survival** (built Dec 22) | Sneak + right-click a captain's wheel in the world: the ship built around it becomes a vehicle; again on a stopped one puts it back. Chests aboard open while it moves | A ship touching the ground or a building: refused, by size |
 
 Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
 
