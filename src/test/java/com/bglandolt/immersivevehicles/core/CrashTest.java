@@ -44,4 +44,23 @@ public class CrashTest {
                 Pose.at(new Vec3(0, 60, 0.3)), riders, Collections.emptyList(), branch, true, hit2));
         assertNotNull(hit2[1]);
     }
+
+    @Test
+    public void theCrashSpeedIsTheHullsSpeedWhereItHit() {
+        // A 32 by 32 airship turning 2 degrees a tick about its middle, not moving forward.
+        Vec3 pivot = Pose.pivotFor(32, 32);
+        Pose from = new Pose(new Vec3(0, 100, 0), 0, pivot), to = new Pose(new Vec3(0, 100, 0), 2, pivot);
+        // Its far corner strikes a cliff: about 0.79 blocks a tick, a hard crash.
+        Box corner = new Box(32, 100, 32, 33, 101, 33);
+        assertTrue(Crash.hitSpeed(from, to, corner) > 0.7);
+        assertTrue(Crash.isCrash(Crash.hitSpeed(from, to, corner), 0.12));
+        // The same turn grazing a treetop under its middle: a slow touch, no crash.
+        Box middle = new Box(16, 99, 16, 17, 100, 17);
+        assertTrue(Crash.hitSpeed(from, to, middle) < 0.05);
+        assertFalse(Crash.isCrash(Crash.hitSpeed(from, to, middle), 0.12));
+        // Flying straight, every point moves at the ship's speed.
+        Pose a = Pose.at(new Vec3(0, 100, 0)), b = Pose.at(new Vec3(0, 100, 0.2));
+        assertEquals(0.2, Crash.hitSpeed(a, b, corner), 1e-9);
+        assertEquals(0.2, Crash.hitSpeed(a, b, middle), 1e-9);
+    }
 }

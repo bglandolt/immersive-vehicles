@@ -568,6 +568,16 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         return false;
     }
 
+    /**
+     * Explosions (TNT, creepers, an airship's own crash) leave the structure entity alone. It takes
+     * no damage anyway, and vanilla would otherwise trace rays through its whole bounding box to
+     * work out its exposure: about 140,000 for a 32x16x32 ship, a long freeze for nothing.
+     */
+    @Override
+    public boolean isImmuneToExplosions() {
+        return true;
+    }
+
     @Override
     public boolean doesEntityNotTriggerPressurePlate() {
         return true;
@@ -796,6 +806,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     public void helmTake(EntityPlayerMP player, int x, int y, int z) {
         if (helm == null || !verified || isDead || isWrecked()) return;
+        if (immersivelibrary.api.CrowdControl.isHeld(player)) return; // pinned, swallowed or turned: no hands for a wheel
         int held = helm.wheelAt(x, y, z);
         if (held < 0) return;
         int current = getHelmsmanId();
@@ -840,7 +851,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      * quarter turn) and stops, so it can be put back as blocks. Taking the wheel calls it off.
      */
     public boolean turnTo(double targetYaw) {
-        if (helm == null || isWrecked() || getHelmsmanId() >= 0) return false;
+        if (!canTurnItself() || getHelmsmanId() >= 0) return false;
         helm.motion.autoYaw = targetYaw;
         return true;
     }
@@ -849,17 +860,28 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public boolean isWrecked() { return dataManager.get(WRECKED); }
 
     /**
+     * Steered and able to move from its wheel now: an airship, or a boat afloat, and not a wreck.
+     * Only then can it turn itself square to be placed; a wreck or a boat aground never could, so
+     * /ivdeck place snaps it onto the nearest quarter turn instead (CommandDeck.place).
+     */
+    public boolean canTurnItself() {
+        return helm != null && !isWrecked() && !helm.wheels.isEmpty() && (isAirship() || isAfloat());
+    }
+
+    /**
      * The steered step was blocked (server). An airship whose hull meets terrain at or above
      * {@code crashSpeed} crashes (stage 7b): vanilla's own explosion goes off where it hit, as TNT
-     * would, its strength growing with the speed of the hull's fastest point, and the airship is
+     * would, its strength growing with the hull's speed where it hit, and the airship is
      * wrecked. Gentle landings, another structure, or a rider brushing something just stop it.
      * Whether the explosion breaks blocks is the config's crashBreaksTerrain (off by default: it
      * hurts and knocks back only). The structure's own blocks aren't world blocks, so nothing of it
      * is lost: the wreck stays as a still structure people can walk on.
      */
-    void onBlocked(Pose from, @Nullable Box[] hit) {
+    void onBlocked(Pose from, Pose to, @Nullable Box[] hit) {
         if (!isAirship() || hit == null || hit[0] == null || hit[1] != null) return;
-        double speed = helm.motion.pointSpeed(Pose.radius(geometry.localBounds(), getPivot()));
+        // The hull's speed where it met the ground, not at its fastest corner: a big airship turning
+        // at full rate whose belly grazes a treetop near its middle is a slow touch, not a crash.
+        double speed = com.bglandolt.immersivevehicles.core.Crash.hitSpeed(from, to, hit[0]);
         if (!com.bglandolt.immersivevehicles.core.Crash.isCrash(speed, IVConfig.crashSpeed)) return;
         float strength = com.bglandolt.immersivevehicles.core.Crash.strength(speed, IVConfig.crashSpeed, IVConfig.airshipTopSpeed);
         Box b = hit[0];
@@ -947,11 +969,21 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             long now = d.world.getTotalWorldTime();
             checkHelmsman(d, before, now);
             if (d.isWrecked() || wheels.isEmpty() || (!d.isAirship() && !d.isAfloat())) {
-                // A wreck, or a boat out of the water (stage 6): the wheel moves nothing.
+                // A wreck, or a boat out of the water (stage 6): the wheel moves nothing. A turn to
+                // a quarter turn for placing is called off too, or the structure would never count
+                // as still again and could never be placed.
                 motion.stop();
+                motion.autoYaw = Double.NaN;
                 return before;
             }
             int k = d.getHelmsmanId() >= 0 && now - keysTime <= HelmMotion.INPUT_TIMEOUT ? keys : 0;
+            if (k != 0) {
+                // A helmsman held by Immersive Library's crowd control (pinned by a werewolf, turned into a
+                // sheep) steers nothing while held; the client stops the movement keys but not the sprint
+                // key an airship sinks with, and the keys sent just before the hold would run on.
+                Entity h = d.world.getEntityByID(d.getHelmsmanId());
+                if (h instanceof EntityPlayerMP && immersivelibrary.api.CrowdControl.isHeld((EntityPlayerMP) h)) k = 0;
+            }
             Pose next = motion.step(before, k, d.helmParams(), bow());
             if (next.origin.equals3(before.origin) && next.yaw == before.yaw) return before;
             Box hull = d.geometry.localBounds();
@@ -968,8 +1000,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             Box[] hit = new Box[2];
             TerrainCollision.Result r = d.checkPoses(before, next, true, hit);
             if (r == TerrainCollision.Result.CLEAR) return next;
-            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, hit);
+            if (r == TerrainCollision.Result.BLOCKED) d.onBlocked(before, next, hit);
             motion.stop(); // stops at land, no bounce
+            motion.autoYaw = Double.NaN; // a turn for placing that hits something gives up (placing again retries)
             return before;
         }
 
