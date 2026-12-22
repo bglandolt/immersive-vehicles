@@ -1,5 +1,7 @@
 package com.bglandolt.immersivevehicles.client;
 
+import com.bglandolt.immersivevehicles.IVConfig;
+import com.bglandolt.immersivevehicles.block.BlockCaptainsWheel;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import com.bglandolt.immersivevehicles.structure.StructureBlockAccess;
@@ -55,14 +57,19 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
 
     private static final class Lists {
         final BlockStructure structure;
-        final int base; // base = solid+cutout, base + 1 = translucent
+        final int base; // base = solid+cutout, base + 1 = translucent, base + 2 + i = wheel i
         /** Chests and ender chests: {x, y, z, turn in degrees, kind (0 chest, 1 trapped, 2 ender)}. Drawn by their own renderer. */
         final List<int[]> chests = new ArrayList<>();
+        /** Captain's wheels: cell x, y, z; each in a list of its own so it can spin. */
+        final java.util.List<int[]> wheels;
 
-        Lists(BlockStructure structure, int base) {
+        Lists(BlockStructure structure, int base, java.util.List<int[]> wheels) {
             this.structure = structure;
             this.base = base;
+            this.wheels = wheels;
         }
+
+        int count() { return 2 + wheels.size(); }
     }
 
     /** Stand-ins with no world, one per kind: vanilla's chest renderer draws a single closed chest for them. */
@@ -80,7 +87,7 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
     public void doRender(EntityMovingPlatform deck, double x, double y, double z, float entityYaw, float partialTicks) {
         Lists lists = LISTS.get(deck);
         if (lists == null || lists.structure != deck.getStructure()) {
-            if (lists != null) GLAllocation.deleteDisplayLists(lists.base, 2);
+            if (lists != null) GLAllocation.deleteDisplayLists(lists.base, lists.count());
             lists = compile(deck.getStructure());
             LISTS.put(deck, lists);
         }
@@ -114,6 +121,7 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         GlStateManager.shadeModel(Minecraft.isAmbientOcclusionEnabled() ? GL11.GL_SMOOTH : GL11.GL_FLAT);
         GlStateManager.enableCull();
         GlStateManager.callList(lists.base);
+        if (!lists.wheels.isEmpty()) drawWheels(deck, lists, yaw);
         if (!lists.chests.isEmpty()) {
             drawChests(lists, partialTicks);
             bindEntityTexture(deck);
@@ -172,8 +180,45 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         }
     }
 
+    /** Where the wheel turns about, in its block: the hub (models/block/captains_wheel_rim.json). */
+    private static final double HUB_Y = 11.0 / 16.0;
+
+    /**
+     * Stage 5: each captain's wheel turns with the structure's heading, {@code wheelSpin} degrees
+     * of wheel for each degree the structure turns, so it spins while the helmsman steers and
+     * stops when the turn stops. Drawn from its own model, apart from the stand in the lists.
+     */
+    private void drawWheels(EntityMovingPlatform deck, Lists lists, double yaw) {
+        float spin = (float) (yaw * IVConfig.wheelSpin);
+        for (int i = 0; i < lists.wheels.size(); i++) {
+            int[] w = lists.wheels.get(i);
+            EnumFacingAxis axis = EnumFacingAxis.of(lists.structure.getState(w[0], w[1], w[2]));
+            GlStateManager.pushMatrix();
+            GlStateManager.translate(w[0] + 0.5, w[1] + HUB_Y, w[2] + 0.5);
+            if (axis == EnumFacingAxis.Z) GlStateManager.rotate(spin, 0, 0, 1);
+            else GlStateManager.rotate(spin, 1, 0, 0);
+            GlStateManager.translate(-(w[0] + 0.5), -(w[1] + HUB_Y), -(w[2] + 0.5));
+            GlStateManager.callList(lists.base + 2 + i);
+            GlStateManager.popMatrix();
+        }
+    }
+
+    /** Which world axis a wheel turns about: the way it faces. */
+    private enum EnumFacingAxis {
+        X, Z;
+
+        static EnumFacingAxis of(IBlockState state) {
+            return state.getValue(BlockCaptainsWheel.FACING).getAxis() == net.minecraft.util.EnumFacing.Axis.X ? X : Z;
+        }
+    }
+
     private static Lists compile(BlockStructure s) {
-        int base = GLAllocation.generateDisplayLists(2);
+        java.util.List<int[]> wheels = new java.util.ArrayList<>();
+        for (int by = 0; by < s.sizeY(); by++)
+            for (int bz = 0; bz < s.sizeZ(); bz++)
+                for (int bx = 0; bx < s.sizeX(); bx++)
+                    if (s.getState(bx, by, bz).getBlock() instanceof BlockCaptainsWheel) wheels.add(new int[]{bx, by, bz});
+        int base = GLAllocation.generateDisplayLists(2 + wheels.size());
         StructureBlockAccess access = new StructureBlockAccess(s);
         BlockRendererDispatcher dispatcher = Minecraft.getMinecraft().getBlockRendererDispatcher();
         Tessellator tessellator = Tessellator.getInstance();
@@ -191,6 +236,10 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
                         for (int bz = 0; bz < s.sizeZ(); bz++) {
                             for (int bx = 0; bx < s.sizeX(); bx++) {
                                 IBlockState state = s.getState(bx, by, bz);
+                                if (state.getBlock() instanceof BlockCaptainsWheel) {
+                                    // the stand only: the wheel is drawn apart, so it can spin
+                                    state = state.withProperty(BlockCaptainsWheel.PART, BlockCaptainsWheel.Part.STAND);
+                                }
                                 if (state.getRenderType() == EnumBlockRenderType.INVISIBLE) continue;
                                 if (!state.getBlock().canRenderInLayer(state, layer)) continue;
                                 try {
@@ -205,10 +254,26 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
                 tessellator.draw();
                 GlStateManager.glEndList();
             }
+            // Each wheel, drawn where it stands with the structure's light, in a list of its own.
+            for (int i = 0; i < wheels.size(); i++) {
+                int[] w = wheels.get(i);
+                IBlockState state = s.getState(w[0], w[1], w[2])
+                        .withProperty(BlockCaptainsWheel.PART, BlockCaptainsWheel.Part.WHEEL);
+                GlStateManager.glNewList(base + 2 + i, GL11.GL_COMPILE);
+                buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.BLOCK);
+                ForgeHooksClient.setRenderLayer(BlockRenderLayer.SOLID);
+                try {
+                    dispatcher.renderBlock(state, new BlockPos(w[0], w[1], w[2]), access, buffer);
+                } catch (RuntimeException ignored) {
+                    // a missing model draws nothing rather than stopping the structure drawing
+                }
+                tessellator.draw();
+                GlStateManager.glEndList();
+            }
         } finally {
             ForgeHooksClient.setRenderLayer(null);
         }
-        Lists lists = new Lists(s, base);
+        Lists lists = new Lists(s, base, wheels);
         for (int by = 0; by < s.sizeY(); by++)
             for (int bz = 0; bz < s.sizeZ(); bz++)
                 for (int bx = 0; bx < s.sizeX(); bx++) {
@@ -233,7 +298,7 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         while (it.hasNext()) {
             Map.Entry<EntityMovingPlatform, Lists> e = it.next();
             if (all || e.getKey().isDead || e.getKey().world != Minecraft.getMinecraft().world) {
-                GLAllocation.deleteDisplayLists(e.getValue().base, 2);
+                GLAllocation.deleteDisplayLists(e.getValue().base, e.getValue().count());
                 it.remove();
             }
         }

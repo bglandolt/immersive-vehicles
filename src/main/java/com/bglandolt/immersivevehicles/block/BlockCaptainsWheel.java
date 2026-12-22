@@ -9,11 +9,13 @@ import net.minecraft.util.EnumHand;
 import net.minecraft.block.SoundType;
 import net.minecraft.block.material.Material;
 import net.minecraft.block.state.BlockFaceShape;
+import net.minecraft.block.properties.PropertyEnum;
 import net.minecraft.block.state.BlockStateContainer;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.creativetab.CreativeTabs;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.util.EnumFacing;
+import net.minecraft.util.IStringSerializable;
 import net.minecraft.util.Mirror;
 import net.minecraft.util.Rotation;
 import net.minecraft.util.math.BlockPos;
@@ -28,8 +30,24 @@ import net.minecraft.world.World;
  * ship built facing any way steers the right way round.
  *
  * Drawn from vanilla's spruce textures (models/block/captains_wheel.json): no new art.
+ *
+ * {@link #PART} is for drawing only and is never saved (not in the metadata): in the world the
+ * block is always {@link Part#ALL}. On a moving structure the stand is drawn with the structure
+ * ({@link Part#STAND}) and the wheel itself ({@link Part#WHEEL}) apart from it, so it can spin as
+ * the structure turns (stage 5).
  */
 public class BlockCaptainsWheel extends BlockHorizontal {
+
+    public enum Part implements IStringSerializable {
+        ALL, STAND, WHEEL;
+
+        @Override
+        public String getName() {
+            return name().toLowerCase(java.util.Locale.ROOT);
+        }
+    }
+
+    public static final PropertyEnum<Part> PART = PropertyEnum.create("part", Part.class);
 
     public BlockCaptainsWheel() {
         super(Material.WOOD);
@@ -37,7 +55,7 @@ public class BlockCaptainsWheel extends BlockHorizontal {
         setResistance(5.0F);
         setSoundType(SoundType.WOOD);
         setCreativeTab(CreativeTabs.TRANSPORTATION);
-        setDefaultState(blockState.getBaseState().withProperty(FACING, EnumFacing.NORTH));
+        setDefaultState(blockState.getBaseState().withProperty(FACING, EnumFacing.NORTH).withProperty(PART, Part.ALL));
     }
 
     @Override
@@ -97,7 +115,7 @@ public class BlockCaptainsWheel extends BlockHorizontal {
 
     @Override
     protected BlockStateContainer createBlockState() {
-        return new BlockStateContainer(this, FACING);
+        return new BlockStateContainer(this, FACING, PART);
     }
 
     @Override
