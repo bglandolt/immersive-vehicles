@@ -57,6 +57,20 @@ public final class IVConfig {
     @Config.Comment({"Whether an airship crash's explosion breaks blocks, as TNT does. Off: it only hurts and knocks back."})
     public static boolean crashBreaksTerrain = false;
 
+    @Config.Comment({"How much a boat afloat and an airship sway (drawn only; the floor stays level for walking).",
+            "1 is the normal gentle sway, 2 doubles it, 0 turns it off."})
+    @Config.RangeDouble(min = 0.0, max = 2.0)
+    public static double swayScale = 1.0;
+
+    @Config.Comment({"How far a captain's wheel on a moving structure spins as the structure turns: degrees of wheel for",
+            "each degree of turn. 0: the wheel stays still."})
+    @Config.RangeDouble(min = 0.0, max = 20.0)
+    public static double wheelSpin = 6.0;
+
+    @Config.Comment({"Whether an airship that hits the ground at crashSpeed or faster crashes (explodes and is left a wreck).",
+            "Off: every landing just stops it."})
+    public static boolean crashes = true;
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}

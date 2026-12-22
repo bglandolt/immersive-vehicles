@@ -284,7 +284,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (!isRocking()) return com.bglandolt.immersivevehicles.core.Waves.NONE;
         Vec3 c = getPose().world(getPivot());
         double weather = world.getRainStrength(partialTicks) + world.getThunderStrength(partialTicks);
-        return com.bglandolt.immersivevehicles.core.Waves.at(world.getTotalWorldTime() + partialTicks, c.x, c.z, weather, isAirship());
+        return com.bglandolt.immersivevehicles.core.Waves.scaled(
+                com.bglandolt.immersivevehicles.core.Waves.at(world.getTotalWorldTime() + partialTicks, c.x, c.z, weather, isAirship()),
+                IVConfig.swayScale);
     }
 
     /** Bounds in the world now, around the turned hull. */
@@ -882,7 +884,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         // The hull's speed where it met the ground, not at its fastest corner: a big airship turning
         // at full rate whose belly grazes a treetop near its middle is a slow touch, not a crash.
         double speed = com.bglandolt.immersivevehicles.core.Crash.hitSpeed(from, to, hit[0]);
-        if (!com.bglandolt.immersivevehicles.core.Crash.isCrash(speed, IVConfig.crashSpeed)) return;
+        if (!IVConfig.crashes || !com.bglandolt.immersivevehicles.core.Crash.isCrash(speed, IVConfig.crashSpeed)) return;
         float strength = com.bglandolt.immersivevehicles.core.Crash.strength(speed, IVConfig.crashSpeed, IVConfig.airshipTopSpeed);
         Box b = hit[0];
         double x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2, z = (b.minZ + b.maxZ) / 2;

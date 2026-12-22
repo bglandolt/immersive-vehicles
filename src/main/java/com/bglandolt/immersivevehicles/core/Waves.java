@@ -30,6 +30,13 @@ public final class Waves {
 
     public static final Sway NONE = new Sway(0, 0, 0);
 
+    /** {@code s} made {@code k} times as big (the config's swayScale); 0 gives {@link #NONE}. */
+    public static Sway scaled(Sway s, double k) {
+        if (k <= 0) return NONE;
+        if (k == 1) return s;
+        return new Sway(s.heave * k, s.pitch * k, s.roll * k);
+    }
+
     /**
      * @param time    world time in ticks, with the partial tick for drawing
      * @param x       where the structure is (its pivot), so neighbours sway apart
