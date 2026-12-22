@@ -8,6 +8,7 @@
     "url": "",
     "authorList": [],
     "credits": "Design informed by MovingWorld and Davinci's Vessels (Apache 2.0) and Archimedes' Ships (MIT). See THIRD_PARTY_NOTICES.md.",
-    "dependencies": []
+    "dependencies": ["immersivelibrary"],
+    "requiredMods": ["immersivelibrary"]
   }
 ]

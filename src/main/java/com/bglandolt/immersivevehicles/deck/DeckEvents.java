@@ -3,6 +3,8 @@ package com.bglandolt.immersivevehicles.deck;
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.CarrySolver;
+import com.bglandolt.immersivevehicles.core.Pose;
+import com.bglandolt.immersivevehicles.core.PoseCarry;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.structure.StructureLedger;
@@ -11,9 +13,11 @@ import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetHandlerPlayServer;
+import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.event.entity.living.LivingEvent;
 import net.minecraftforge.event.world.GetCollisionBoxesEvent;
 import net.minecraftforge.event.world.WorldEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
@@ -48,9 +52,29 @@ public class DeckEvents {
         List<Box> found = new ArrayList<>();
         for (EntityMovingPlatform deck : decks) {
             if (deck.isDead || !deck.hasPath()) continue;
-            deck.getGeometry().collectWorldBoxes(deck.getOrigin(), query, found);
+            // A deck on a quarter turn (most of all, one that never turns) is square to the world:
+            // vanilla collides with its exact boxes. At any other angle vanilla can't, so the deck
+            // is left out here and met in its own frame after vanilla's move (TurnedDeckCollision).
+            Pose pose = deck.getPose();
+            if (pose.isSquare()) deck.getGeometry().collectWorldBoxes(pose, query, found);
         }
         for (Box b : found) event.getCollisionBoxesList().add(McBox.toMc(b));
+    }
+
+    /**
+     * A structure is solid from the moment it joins the world (spawned, read back from a chunk, or
+     * sent to a client), not from its first update. Mobs read from the same chunks can tick before
+     * it, and near the edge of the loaded area the world may not update it at all while a mob on
+     * its far end is updated: either way they'd fall through a floor that isn't there yet. The
+     * ledger hasn't checked it yet at this point, so other structures ignore it until it has
+     * (EntityMovingPlatform#checkMove); a stale copy the check removes is solid for a tick at most.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onEntityJoinWorld(EntityJoinWorldEvent event) {
+        Entity e = event.getEntity();
+        if (event.isCanceled() || !(e instanceof EntityMovingPlatform) || e.isDead) return;
+        EntityMovingPlatform deck = (EntityMovingPlatform) e;
+        if (deck.hasPath()) DeckRegistry.ensure(deck);
     }
 
     // ------------------------------------------------------------------ server tick
@@ -80,6 +104,7 @@ public class DeckEvents {
     @SubscribeEvent
     public void onWorldUnload(WorldEvent.Unload event) {
         if (!event.getWorld().isRemote) StructureLedger.onWorldUnload(event.getWorld());
+        DeckRegistry.forget(event.getWorld()); // both sides: a client world left behind stays in memory otherwise
     }
 
     // ------------------------------------------------------------------ "flying is not enabled" kick
@@ -145,9 +170,9 @@ public class DeckEvents {
         Box targetBox = McBox.of(target.getEntityBoundingBox());
         for (EntityMovingPlatform deck : decks) {
             if (deck.isDead || !deck.hasPath()) continue;
-            Vec3 o = deck.getOrigin();
-            if (!CarrySolver.isGrounded(deck.getGeometry(), o, mobBox)) continue;
-            Box b = deck.getGeometry().worldBounds(o);
+            Pose o = deck.getPose();
+            if (!PoseCarry.isGrounded(deck.getGeometry(), o, mobBox)) continue;
+            Box b = deck.worldBounds();
             Box onDeck = new Box(b.minX - 1, b.minY, b.minZ - 1, b.maxX + 1, b.maxY + 3, b.maxZ + 1);
             if (!onDeck.intersects(targetBox)) continue;
             mob.getMoveHelper().setMoveTo(target.posX, target.posY, target.posZ, 1.0D);

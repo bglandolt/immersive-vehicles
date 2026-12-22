@@ -282,6 +282,8 @@ public class CrashRecoveryTest {
             backupDisk = backupItems;
         }
 
+        @Override public boolean copyLoaded(Entry e) { return live() != null; } // every loaded copy here ticks at once
+
         @Override public void addEntry(Entry e) { entry = e; }
         @Override public void dropEntry(Entry e) { entry = null; }
 

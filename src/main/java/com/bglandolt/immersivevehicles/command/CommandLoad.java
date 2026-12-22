@@ -59,10 +59,12 @@ final class CommandLoad {
         }
         DeckGeometry geometry = s.buildGeometry(player.world);
         if (geometry == null) throw new CommandException(file.getName() + " has nothing solid to stand on.");
+        CommandDeck.checkSaveSize(s, file.getName());
 
         BlockPos origin = inFrontOf(player, s);
         PingPongPath path = CommandDeck.readPath(player, args, 2,
                 new Vec3(origin.getX(), origin.getY(), origin.getZ()));
+        CommandDeck.checkTurn(path, geometry, s);
         if (!CommandDeck.recordAndSpawn(player.world, new EntityMovingPlatform(player.world, path, s, geometry))) {
             throw new CommandException("The world refused the moving structure.");
         }

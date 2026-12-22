@@ -153,7 +153,7 @@ public final class PlayerDeckCheck {
                 || segmentHitsAny(relevant, s3, b, width, height);
     }
 
-    private static double overlapDepth(Box a, Box b) {
+    static double overlapDepth(Box a, Box b) {
         double ox = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
         double oy = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
         double oz = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);

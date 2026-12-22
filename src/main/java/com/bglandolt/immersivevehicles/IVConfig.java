@@ -24,6 +24,39 @@ public final class IVConfig {
     public static String[] structureFolders = {
             "config/immersivevehicles/structures", "structures/active", "structures/inactive"};
 
+    @Config.Comment({"Top speed of a boat at the captain's wheel, in blocks per tick (0.15 is about a vanilla boat)."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double boatTopSpeed = 0.15;
+
+    @Config.Comment({"Fastest turn at the captain's wheel, in degrees per tick. Big structures turn slower than this",
+            "by themselves, so their far end never moves more than 0.8 blocks a tick."})
+    @Config.RangeDouble(min = 0.1, max = 6.0)
+    public static double helmTurnRate = 2.0;
+
+    @Config.Comment({"Blocks that lift an airship (its balloon), by registry name. A steered structure is an airship when",
+            "these make up at least liftShare of its blocks."})
+    public static String[] liftBlocks = {"minecraft:wool"};
+
+    @Config.Comment({"Share of an airship's blocks that must be lift blocks (0.2 = one in five)."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double liftShare = 0.2;
+
+    @Config.Comment({"Top speed of an airship at the captain's wheel, in blocks per tick."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double airshipTopSpeed = 0.25;
+
+    @Config.Comment({"How fast an airship rises or sinks at the wheel (jump to rise, sprint key to sink), in blocks per tick."})
+    @Config.RangeDouble(min = 0.01, max = 0.5)
+    public static double airshipClimbSpeed = 0.08;
+
+    @Config.Comment({"An airship whose hull hits the ground at this speed or faster (blocks per tick) crashes: it explodes",
+            "where it hit, from a small pop up to TNT's strength at top speed, and is left a wreck. Slower is a safe landing."})
+    @Config.RangeDouble(min = 0.01, max = 1.0)
+    public static double crashSpeed = 0.12;
+
+    @Config.Comment({"Whether an airship crash's explosion breaks blocks, as TNT does. Off: it only hurts and knocks back."})
+    public static boolean crashBreaksTerrain = false;
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}

@@ -40,10 +40,20 @@ public final class RiderCheck {
         DeckGeometry geometry();
         /** The structure's position at a path tick. */
         Vec3 originAt(long tick);
+        /**
+         * Where the structure was, and which way it faced, at a tick (stage 4). Unturned structures
+         * need not override this; turned or steered ones answer from their path or pose history.
+         */
+        default Pose poseAt(long tick) { return Pose.at(originAt(tick)); }
         /** The server's path tick now. */
         long pathTick();
         /** Blocks per tick. */
         double speed();
+        /**
+         * The world's blocks around the structure, for the spot a correction puts a player at (only
+         * read when a player is corrected). Null: no world blocks (the headless simulations).
+         */
+        default TerrainCollision.Terrain terrain() { return null; }
     }
 
     /** Two waypoints further apart than this (structure ticks) aren't swept between. */
@@ -61,6 +71,8 @@ public final class RiderCheck {
         public long lastReportTime = Long.MIN_VALUE / 2;
         public long lastSupportedTime = Long.MIN_VALUE / 2;
         public long cooldownUntil;
+        /** Feet, world, the last time the player passed a check: a correction's last resort. */
+        public Vec3 lastGoodWorld;
         long lastPairedTime;
         public int recentCorrections, totalCorrections;
         long correctionWindowStart;
@@ -132,9 +144,9 @@ public final class RiderCheck {
         int paired = -1, i = 0;
         for (double[] r : s.reports) {
             Vec3 seen = r[5] != 0 ? new Vec3(r[6], r[7], r[8]) : feetWorld;
-            Vec3 o = d.originAt((long) r[0]);
-            if (o.add(new Vec3(r[2], r[3], r[4])).sub(seen).length() < PAIR_DISTANCE) {
-                Vec3 l = seen.sub(o);
+            Pose o = d.poseAt((long) r[0]);
+            if (o.world(new Vec3(r[2], r[3], r[4])).sub(seen).length() < PAIR_DISTANCE) {
+                Vec3 l = o.local(seen);
                 path.add(new double[] { r[0], l.x, l.y, l.z });
                 if (r[5] == 0) paired = i;
             }
@@ -166,30 +178,28 @@ public final class RiderCheck {
             // No usable reports: guess the client's tick from its ping and check loosely.
             int lag = Math.max(0, Math.min(MAX_LAG_TICKS, lagTicks));
             long guess = Math.max(0, d.pathTick() - lag);
-            local = feetWorld.sub(d.originAt(guess));
+            local = d.poseAt(guess).local(feetWorld);
             v = PlayerDeckCheck.checkLoose(g, local, w, h, d.speed() * (lag + 2));
             s.lastChecked = null;
             if (v.ok() && isSupported(d, feetWorld, w, h, guess, 2)) s.lastSupportedTime = now;
-            return v.ok() ? Result.OK : correct(d, s, v, feetWorld, now, lag);
+            if (v.ok()) s.lastGoodWorld = feetWorld;
+            return v.ok() ? Result.OK : correct(d, s, v, feetWorld, w, h, now, lag);
         }
 
         if (v.ok()) {
             s.lastChecked = local;
             s.lastCheckedTick = tick;
             s.lastCheckedTime = now;
+            s.lastGoodWorld = feetWorld;
             if (CarrySolver.isOnOrAbove(g, Vec3.ZERO, PlayerDeckCheck.body(local, w, h), 2.0)) s.lastSupportedTime = now;
             return Result.OK;
         }
-        return correct(d, s, v, feetWorld, now, lagTicks);
+        return correct(d, s, v, feetWorld, w, h, now, lagTicks);
     }
 
-    private static Result correct(Deck d, State s, PlayerDeckCheck.Verdict v, Vec3 feetWorld, long now, int lagTicks) {
-        Vec3 target = v.correctedFeet;
-        if (target == null) {
-            Box b = d.geometry().localBounds();
-            Vec3 local = feetWorld.sub(d.originAt(d.pathTick()));
-            target = new Vec3(local.x, b.maxY, local.z); // on top of the whole structure
-        }
+    private static Result correct(Deck d, State s, PlayerDeckCheck.Verdict v, Vec3 feetWorld, double w, double h,
+                                  long now, int lagTicks) {
+        Vec3 target = pickTarget(d, s, v, feetWorld, w, h);
         // The client gets this about half a ping from now, when its copy of the structure is about
         // where the server's is now (it runs half a ping behind), so the current frame is right.
         s.lastChecked = target;
@@ -206,11 +216,70 @@ public final class RiderCheck {
         return new Result(Action.CORRECT, target, v.kind);
     }
 
+    /**
+     * Where a correction puts the player (feet, structure-local, current frame): the first spot that
+     * is free of both the structure and the world's blocks, of
+     * <ol>
+     * <li>the check's own free spot (pushed out of the structure),</li>
+     * <li>on top of the whole structure, if the check found none,</li>
+     * <li>where the player last passed a check on this structure (moves with it),</li>
+     * <li>where the player last passed a check in the world.</li>
+     * </ol>
+     * Without the world test a player pushed out of the structure could land in a cliff or a
+     * ceiling next to it. An unloaded chunk counts as blocked. If nothing is free, the first
+     * choice is used, as before (vanilla then pushes the player out of the world's blocks).
+     */
+    static Vec3 pickTarget(Deck d, State s, PlayerDeckCheck.Verdict v, Vec3 feetWorld, double w, double h) {
+        DeckGeometry g = d.geometry();
+        Pose pose = d.poseAt(d.pathTick());
+        Vec3 onTop = null;
+        if (v.correctedFeet == null) {
+            Box b = g.localBounds();
+            Vec3 local = pose.local(feetWorld);
+            onTop = new Vec3(local.x, b.maxY, local.z); // on top of the whole structure
+        }
+        Vec3 first = v.correctedFeet != null ? v.correctedFeet : onTop;
+        TerrainCollision.Terrain t = d.terrain();
+        if (t == null) return first;
+        Vec3[] candidates = {
+                v.correctedFeet,
+                onTop,
+                s.lastChecked,
+                s.lastGoodWorld == null ? null : pose.local(s.lastGoodWorld),
+        };
+        for (Vec3 c : candidates) {
+            if (c == null) continue;
+            Box body = PlayerDeckCheck.body(c, w, h);
+            if (PlayerDeckCheck.isInside(g, body)) continue;
+            if (!hitsTerrain(t, pose.worldBody(body))) return c;
+        }
+        return first;
+    }
+
+    /** True if the body overlaps a block in the world, or touches a chunk that isn't loaded. */
+    static boolean hitsTerrain(TerrainCollision.Terrain t, Box body) {
+        java.util.List<Box> boxes = new ArrayList<>();
+        int x0 = (int) Math.floor(body.minX), x1 = (int) Math.floor(body.maxX);
+        int y0 = (int) Math.floor(body.minY) - 1, y1 = (int) Math.floor(body.maxY); // -1: fences and walls are 1.5 tall
+        int z0 = (int) Math.floor(body.minZ), z1 = (int) Math.floor(body.maxZ);
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                if (!t.isLoaded(x, z)) return true;
+                for (int y = y0; y <= y1; y++) {
+                    boxes.clear();
+                    t.addBoxes(x, y, z, body, boxes);
+                    for (Box b : boxes) if (PlayerDeckCheck.overlapDepth(body, b) > PlayerDeckCheck.TOLERANCE) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Standing on, or within 2 blocks above, the structure at any tick near {@code guess}? */
     private static boolean isSupported(Deck d, Vec3 feetWorld, double w, double h, long guess, int spread) {
         for (long t = guess - spread; t <= guess + spread; t++) {
             if (t < 0) continue;
-            Vec3 local = feetWorld.sub(d.originAt(t));
+            Vec3 local = d.poseAt(t).local(feetWorld);
             if (CarrySolver.isOnOrAbove(d.geometry(), Vec3.ZERO, PlayerDeckCheck.body(local, w, h), 2.0)) return true;
         }
         return false;
@@ -229,9 +298,9 @@ public final class RiderCheck {
         long back = 2L * lag + 4;
         long step = Math.max(1, back / 8);
         for (long t = now; t >= now - back; t -= step) {
-            if (g.worldBounds(d.originAt(Math.max(0, t))).grow(CHECK_MARGIN).intersects(b)) return true;
+            if (g.worldBounds(d.poseAt(Math.max(0, t))).grow(CHECK_MARGIN).intersects(b)) return true;
         }
-        return g.worldBounds(d.originAt(Math.max(0, now - back))).grow(CHECK_MARGIN).intersects(b);
+        return g.worldBounds(d.poseAt(Math.max(0, now - back))).grow(CHECK_MARGIN).intersects(b);
     }
 
     /** Excused from vanilla's flying kick: supported recently, or just corrected onto the structure. */

@@ -19,11 +19,11 @@ import org.apache.logging.log4j.Logger;
  * MODID and NAME are working names; see AUDIT.md "Decisions for you".
  */
 @Mod(modid = ImmersiveVehicles.MODID, name = ImmersiveVehicles.NAME, version = ImmersiveVehicles.VERSION,
-        acceptedMinecraftVersions = "[1.12.2]")
+        acceptedMinecraftVersions = "[1.12.2]", dependencies = "required-after:immersivelibrary")
 public class ImmersiveVehicles {
     public static final String MODID = "immersivevehicles";
     public static final String NAME = "Immersive Vehicles (working name)";
-    public static final String VERSION = "0.4.0-stage3";
+    public static final String VERSION = "0.0.0-dev";
 
     public static final Logger LOG = LogManager.getLogger(MODID);
 

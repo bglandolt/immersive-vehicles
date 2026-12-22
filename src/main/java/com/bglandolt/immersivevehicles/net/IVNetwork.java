@@ -14,5 +14,7 @@ public final class IVNetwork {
     public static void init() {
         CHANNEL.registerMessage(MessageRiderSync.Handler.class, MessageRiderSync.class, 0, Side.CLIENT);
         CHANNEL.registerMessage(MessageOwnRider.Handler.class, MessageOwnRider.class, 1, Side.SERVER);
+        CHANNEL.registerMessage(MessageDeckPose.Handler.class, MessageDeckPose.class, 2, Side.CLIENT);
+        CHANNEL.registerMessage(MessageHelm.Handler.class, MessageHelm.class, 3, Side.SERVER);
     }
 }

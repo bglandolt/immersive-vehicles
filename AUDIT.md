@@ -79,7 +79,7 @@ I could not build either upstream repo here. This environment's network blocks m
 3. Old Forge and snapshot mappings may need the URLs updated to `https://maven.minecraftforge.net`.
 4. DV needs `git submodule update --init` first.
 
-Our own project's build uses Forge 14.23.5.2860, stable_39 mappings, FG 2.3 with https repos, and Gradle 4.9. That's the usual working 1.12.2 setup, but it's unverified until your PC builds it.
+Our own project's build now uses the same frozen toolchain as the other mods: Forge 14.23.5.2860, snapshot_20171003-1.12 mappings, ForgeGradle 3.0.197 and Gradle 4.9. It's unverified until your PC builds it.
 
 ## 5. Worth porting later (with attribution)
 
