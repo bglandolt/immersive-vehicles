@@ -3,7 +3,19 @@ package com.bglandolt.immersivevehicles.client;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.structure.BlockStructure;
 import com.bglandolt.immersivevehicles.structure.StructureBlockAccess;
+import net.minecraft.block.BlockChest;
+import net.minecraft.block.BlockEnderChest;
 import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.renderer.RenderHelper;
+import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
+import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
+import net.minecraft.init.Blocks;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityEnderChest;
+import net.minecraft.util.EnumFacing;
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.BlockRendererDispatcher;
 import net.minecraft.client.renderer.BufferBuilder;
@@ -35,7 +47,8 @@ import java.util.Map;
  * Faces hidden between the structure's own blocks are skipped, connected blocks (fences, panes,
  * stairs) connect to each other, and light is full daylight scaled by the day/night lightmap.
  *
- * Not drawn yet: blocks drawn by a tile entity renderer (chests, signs, banners, skulls) and
+ * Chests and ender chests, which vanilla draws with a tile entity renderer, are drawn closed by
+ * that renderer. Not drawn yet: other tile-entity-drawn blocks (signs, banners, skulls, beds) and
  * animated special models. Known gap; see HANDOFF.txt.
  */
 public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
@@ -43,12 +56,18 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
     private static final class Lists {
         final BlockStructure structure;
         final int base; // base = solid+cutout, base + 1 = translucent
+        /** Chests and ender chests: {x, y, z, turn in degrees, kind (0 chest, 1 trapped, 2 ender)}. Drawn by their own renderer. */
+        final List<int[]> chests = new ArrayList<>();
 
         Lists(BlockStructure structure, int base) {
             this.structure = structure;
             this.base = base;
         }
     }
+
+    /** Stand-ins with no world, one per kind: vanilla's chest renderer draws a single closed chest for them. */
+    private static TileEntityChest chest, trapped;
+    private static TileEntityEnderChest ender;
 
     private static final Map<EntityMovingPlatform, Lists> LISTS = new IdentityHashMap<>();
 
@@ -95,6 +114,11 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         GlStateManager.shadeModel(Minecraft.isAmbientOcclusionEnabled() ? GL11.GL_SMOOTH : GL11.GL_FLAT);
         GlStateManager.enableCull();
         GlStateManager.callList(lists.base);
+        if (!lists.chests.isEmpty()) {
+            drawChests(lists, partialTicks);
+            bindEntityTexture(deck);
+            GlStateManager.disableLighting();
+        }
         GlStateManager.enableBlend();
         GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
         GlStateManager.depthMask(false);
@@ -105,6 +129,47 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         GlStateManager.enableLighting();
         GlStateManager.popMatrix();
         super.doRender(deck, x, y, z, entityYaw, partialTicks);
+    }
+
+    /**
+     * Chests and ender chests aboard, which vanilla draws with a tile entity renderer, not a model.
+     * A stand-in with no world draws as a closed chest facing south; each is turned to its block's
+     * own facing about its middle, the turn vanilla's renderer would make from the block's metadata.
+     */
+    private static void drawChests(Lists lists, float partialTicks) {
+        if (chest == null) {
+            chest = new TileEntityChest(BlockChest.Type.BASIC);
+            trapped = new TileEntityChest(BlockChest.Type.TRAP);
+            ender = new TileEntityEnderChest();
+        }
+        TileEntityRendererDispatcher d = TileEntityRendererDispatcher.instance;
+        RenderHelper.enableStandardItemLighting();
+        GlStateManager.enableLighting();
+        for (int[] c : lists.chests) {
+            TileEntity te = c[4] == 2 ? ender : c[4] == 1 ? trapped : chest;
+            GlStateManager.pushMatrix();
+            GlStateManager.translate(c[0] + 0.5, c[1], c[2] + 0.5);
+            GlStateManager.rotate(c[3], 0, 1, 0);
+            GlStateManager.translate(-0.5, 0, -0.5);
+            try {
+                TileEntitySpecialRenderer<TileEntity> r = d.getRenderer(te);
+                if (r != null) r.render(te, 0, 0, 0, partialTicks, -1, 1.0F);
+            } catch (RuntimeException ignored) {
+                // drawing is best effort: a failure here must not stop the ship drawing
+            }
+            GlStateManager.popMatrix();
+        }
+        RenderHelper.disableStandardItemLighting();
+    }
+
+    /** Degrees vanilla's chest renderers turn a chest facing this way (south is 0). */
+    private static int chestTurn(EnumFacing f) {
+        switch (f) {
+            case NORTH: return 180;
+            case WEST: return 90;
+            case EAST: return -90;
+            default: return 0;
+        }
     }
 
     private static Lists compile(BlockStructure s) {
@@ -143,7 +208,23 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         } finally {
             ForgeHooksClient.setRenderLayer(null);
         }
-        return new Lists(s, base);
+        Lists lists = new Lists(s, base);
+        for (int by = 0; by < s.sizeY(); by++)
+            for (int bz = 0; bz < s.sizeZ(); bz++)
+                for (int bx = 0; bx < s.sizeX(); bx++) {
+                    IBlockState state = s.getState(bx, by, bz);
+                    try {
+                        if (state.getBlock() instanceof BlockChest) {
+                            lists.chests.add(new int[]{bx, by, bz, chestTurn(state.getValue(BlockChest.FACING)),
+                                    state.getBlock() == Blocks.TRAPPED_CHEST ? 1 : 0});
+                        } else if (state.getBlock() instanceof BlockEnderChest) {
+                            lists.chests.add(new int[]{bx, by, bz, chestTurn(state.getValue(BlockEnderChest.FACING)), 2});
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                        // a modded chest without vanilla's facing: left undrawn, as before
+                    }
+                }
+        return lists;
     }
 
     /** Frees the display lists of decks that are gone. Called from the client tick now and then. */

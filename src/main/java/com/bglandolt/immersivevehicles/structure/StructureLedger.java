@@ -637,6 +637,13 @@ public final class StructureLedger implements LedgerDriver.Host {
         Entry e = entries.get(d.getUniqueID());
         if (e == null || d.isDead || !d.isVerified() || d.getLedgerGen() != e.rules.gen) return;
         savedAt(e, d);
+        // A chest aboard changed since the backup was written: write it again now, as the entity is
+        // saved with its chunk, so a rebuild after a crash holds what this save holds (no items
+        // come back that a player took out, none put in are lost). Not while it is being put back.
+        if (d.takeContentsChanged()) {
+            if (e.rules.state == LedgerRules.State.MOVING && e.placing == null) writeAdoptedBackup(e, d);
+            else d.markContentsChanged();
+        }
     }
 
     private boolean chunkLoaded(int cx, int cz) {

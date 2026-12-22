@@ -15,6 +15,9 @@ import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.event.entity.living.LivingEvent;
+import net.minecraftforge.event.entity.living.LivingSpawnEvent;
+import net.minecraftforge.fml.common.eventhandler.Event;
+import com.bglandolt.immersivevehicles.IVConfig;
 import net.minecraftforge.event.world.GetCollisionBoxesEvent;
 import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
@@ -75,6 +78,35 @@ public class DeckEvents {
         if (event.isCanceled() || !(e instanceof EntityMovingPlatform) || e.isDead) return;
         EntityMovingPlatform deck = (EntityMovingPlatform) e;
         if (deck.hasPath()) DeckRegistry.ensure(deck);
+    }
+
+    // ------------------------------------------------------------------ spawning
+
+    /**
+     * No mob spawns inside a structure's blocks. Vanilla's room check only sees a structure that is
+     * square to the world (collision boxes above), and another mod can allow a spawn without that
+     * check: LOWEST, so this refusal has the last word, and only a body overlapping the hull's
+     * real blocks is refused. Cheap: a bounds test per structure, and the box test only inside.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onCheckSpawn(LivingSpawnEvent.CheckSpawn event) {
+        if (!IVConfig.noSpawnsInsideStructures || event.getWorld().isRemote) return;
+        List<EntityMovingPlatform> decks = DeckRegistry.get(event.getWorld());
+        if (decks.isEmpty()) return;
+        EntityLivingBase e = event.getEntityLiving();
+        double w = e.width, h = e.height;
+        Box body = new Box(event.getX() - w / 2, event.getY(), event.getZ() - w / 2, event.getX() + w / 2, event.getY() + h,
+                event.getZ() + w / 2);
+        for (EntityMovingPlatform deck : decks) {
+            if (deck.isDead || deck.getGeometry() == null || !deck.worldBounds().intersects(body)) continue;
+            Pose pose = deck.getPose();
+            Vec3 feet = pose.local(new Vec3(event.getX(), event.getY(), event.getZ()));
+            if (com.bglandolt.immersivevehicles.core.PlayerDeckCheck.isInside(deck.getGeometry(),
+                    com.bglandolt.immersivevehicles.core.PlayerDeckCheck.body(feet, w, h))) {
+                event.setResult(Event.Result.DENY);
+                return;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ server tick
@@ -164,6 +196,10 @@ public class DeckEvents {
         List<EntityMovingPlatform> decks = DeckRegistry.get(living.world);
         if (decks.isEmpty()) return;
         EntityLiving mob = (EntityLiving) living;
+        if (!IVConfig.deckMobSteering) return;
+        // Other mods' mobs run their own fighting and waiting AI (spacing archers, ambushers that hold
+        // still): steering them straight at a target would override it.
+        if (!IVConfig.steerModdedMobs && !mob.getClass().getName().startsWith("net.minecraft.")) return;
         EntityLivingBase target = mob.getAttackTarget();
         if (target == null || !target.isEntityAlive() || !mob.getNavigator().noPath()) return;
         Box mobBox = McBox.of(mob.getEntityBoundingBox());
