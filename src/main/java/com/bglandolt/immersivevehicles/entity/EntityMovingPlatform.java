@@ -317,6 +317,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     /** Removal decided by the ledger, a place or /ivdeck clear: not reported as an outside removal. */
     public void removeByLedger() {
+        closeChests();
         removedByUs = true;
         setDead();
     }
@@ -537,6 +538,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (!world.isRemote && !isDead && !removedByUs && verified && hasPath() && heldByLoadedChunk(this)) {
             ImmersiveVehicles.LOG.warn("Moving structure {} at {} {} {} was removed by something other than this mod. "
                     + "A copy is kept in the world's data/immersivevehicles/removed folder.", getUniqueID(), (int) posX, (int) posY, (int) posZ);
+            closeChests(); // before the ledger's copy is taken, so no item moves into a chest that is gone
             removedByUs = true;
             StructureLedger ledger = StructureLedger.get(world);
             if (ledger != null) ledger.clear(this, "removed by something other than this mod (such as /kill)");
@@ -829,6 +831,108 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         dataManager.set(HELMSMAN, player.getEntityId());
     }
 
+    // ------------------------------------------------------------------ chests aboard
+
+    /** Chests someone has open right now, by grid index: one shared inventory per chest. Server. */
+    private final Map<Integer, com.bglandolt.immersivevehicles.structure.StructureChest> openChests = new HashMap<>();
+    /** A chest's items changed since the ledger last wrote this structure's backup. Server. */
+    private boolean contentsChanged;
+
+    public void markContentsChanged() { contentsChanged = true; }
+
+    /** True once, after a chest aboard changed: the ledger then writes a fresh backup (StructureLedger.onEntitySaved). */
+    public boolean takeContentsChanged() {
+        boolean was = contentsChanged;
+        contentsChanged = false;
+        return was;
+    }
+
+    /** Chests can be used while the structure runs, not once this mod is taking it away. */
+    public boolean chestsOpen() { return !removedByUs && hasPath() && verified; }
+
+    public void chestClosed(com.bglandolt.immersivevehicles.structure.StructureChest c) {
+        openChests.remove(structure.grid().index(c.x, c.y, c.z));
+    }
+
+    /**
+     * Closes everyone's screen on this structure's chests. Called before its blocks are put back
+     * into the world or it is removed, so no item moves while its chests are being moved: what a
+     * player held on the cursor goes back to them, as when any chest screen closes.
+     */
+    public void closeChests() {
+        if (openChests.isEmpty()) return;
+        java.util.Collection<com.bglandolt.immersivevehicles.structure.StructureChest> open = new ArrayList<>(openChests.values());
+        for (net.minecraft.entity.player.EntityPlayer p : new ArrayList<>(world.playerEntities)) {
+            if (p.openContainer instanceof net.minecraft.inventory.ContainerChest
+                    && open.contains(((net.minecraft.inventory.ContainerChest) p.openContainer).getLowerChestInventory())
+                    && p instanceof EntityPlayerMP) {
+                ((EntityPlayerMP) p).closeScreen();
+            }
+        }
+        openChests.clear();
+    }
+
+    /**
+     * A player right-clicked a chest (or an ender chest) aboard, at deck-local cell (x, y, z).
+     * Server: opened only if the structure runs, that cell holds one, and the player is within
+     * reach of it in the structure's current frame.
+     */
+    public void chestOpen(EntityPlayerMP player, int x, int y, int z) {
+        if (!IVConfig.chestsAboard || !chestsOpen() || isDead || player.isSpectator()) return;
+        if (x < 0 || y < 0 || z < 0 || x >= structure.sizeX() || y >= structure.sizeY() || z >= structure.sizeZ()) return;
+        if (immersivelibrary.api.CrowdControl.isHeld(player)) return;
+        Block block = structure.getState(x, y, z).getBlock();
+        boolean ender = block instanceof net.minecraft.block.BlockEnderChest;
+        if (!(block instanceof net.minecraft.block.BlockChest) && !ender) return;
+        Vec3 eye = getPose().local(new Vec3(player.posX, player.posY + player.getEyeHeight(), player.posZ));
+        double dx = eye.x - (x + 0.5), dy = eye.y - (y + 0.5), dz = eye.z - (z + 0.5);
+        if (dx * dx + dy * dy + dz * dz > com.bglandolt.immersivevehicles.structure.StructureChest.REACH
+                * com.bglandolt.immersivevehicles.structure.StructureChest.REACH) return;
+        if (ender) {
+            player.getInventoryEnderChest().setChestTileEntity(null);
+            player.displayGUIChest(player.getInventoryEnderChest());
+            return;
+        }
+        int index = structure.grid().index(x, y, z);
+        com.bglandolt.immersivevehicles.structure.StructureChest chest = openChests.get(index);
+        if (chest == null) {
+            chest = new com.bglandolt.immersivevehicles.structure.StructureChest(this, x, y, z, structure.tileForEdit(x, y, z));
+            openChests.put(index, chest);
+        }
+        player.displayGUIChest(chest);
+    }
+
+    /**
+     * Sneak and right-click on this structure's wheel at (x, y, z), nobody else holding it: put the
+     * structure back into the world as blocks (VehicleBuilder.place), or start it turning square
+     * first. The answer goes to the player's action bar. Server.
+     */
+    public void helmPlace(EntityPlayerMP player, int x, int y, int z) {
+        if (!IVConfig.assembleFromWheel || helm == null || !verified || isDead || player.isSpectator()) return;
+        if (immersivelibrary.api.CrowdControl.isHeld(player) || helm.wheelAt(x, y, z) < 0) return;
+        Vec3 eye = getPose().local(new Vec3(player.posX, player.posY + player.getEyeHeight(), player.posZ));
+        double dx = eye.x - (x + 0.5), dy = eye.y - (y + 0.5), dz = eye.z - (z + 0.5);
+        if (dx * dx + dy * dy + dz * dz > Helm.TAKE_REACH * Helm.TAKE_REACH) return;
+        int current = getHelmsmanId();
+        if (current >= 0 && current != player.getEntityId()) {
+            Entity other = world.getEntityByID(current);
+            if (other != null && !other.isDead) {
+                com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, "Someone is at the wheel.");
+                return;
+            }
+        }
+        if (current == player.getEntityId()) releaseHelm();
+        try {
+            com.bglandolt.immersivevehicles.structure.VehicleBuilder.Placed done =
+                    com.bglandolt.immersivevehicles.structure.VehicleBuilder.place(this, player);
+            com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, done.at == null
+                    ? String.format("Turning square (%.0f degrees); do it again once it stops.", done.turning)
+                    : "Put back as blocks.");
+        } catch (com.bglandolt.immersivevehicles.structure.VehicleBuilder.Refused r) {
+            com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, r.getMessage());
+        }
+    }
+
     /** The player lets go of the wheel (sneak, or a second right-click on it). Server. */
     public void helmRelease(EntityPlayerMP player) {
         if (helm != null && getHelmsmanId() == player.getEntityId()) releaseHelm();
@@ -886,13 +990,20 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         float strength = com.bglandolt.immersivevehicles.core.Crash.strength(speed, IVConfig.crashSpeed, IVConfig.airshipTopSpeed);
         Box b = hit[0];
         double x = (b.minX + b.maxX) / 2, y = (b.minY + b.maxY) / 2, z = (b.minZ + b.maxZ) / 2;
+        // The helmsman flew it in: the explosion is theirs, as TNT is its lighter's (other mods'
+        // village damage and quest rules see who did it), or nobody's if the wheel was let go.
+        Entity pilot = getHelmsmanId() >= 0 ? world.getEntityByID(getHelmsmanId()) : null;
         dataManager.set(WRECKED, true);
         releaseHelm();
         helm.motion.stop();
         helm.motion.autoYaw = Double.NaN;
         ImmersiveVehicles.LOG.info("Airship {} crashed at {} {} {} at {} blocks a tick; it is a wreck now.",
                 getUniqueID(), (int) x, (int) y, (int) z, String.format("%.2f", speed));
-        world.newExplosion(null, x, y, z, strength, false, IVConfig.crashBreaksTerrain);
+        // An unspawned primed TNT stands in as the exploder: vanilla spares the exploder itself from
+        // the blast, and the pilot must not be spared; through it the blast is still the pilot's.
+        Entity exploder = pilot instanceof EntityLivingBase
+                ? new net.minecraft.entity.item.EntityTNTPrimed(world, x, y, z, (EntityLivingBase) pilot) : null;
+        world.newExplosion(exploder, x, y, z, strength, false, IVConfig.crashBreaksTerrain);
     }
 
     /**

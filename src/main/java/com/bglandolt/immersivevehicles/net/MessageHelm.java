@@ -16,6 +16,12 @@ import net.minecraftforge.fml.common.network.simpleimpl.MessageContext;
  */
 public class MessageHelm implements IMessage {
     public static final byte TAKE = 0, RELEASE = 1, INPUT = 2;
+    /** Sneak + right-click on a held-by-nobody wheel aboard: put the structure back as blocks (x, y, z: the wheel's cell). */
+    public static final byte PLACE = 3;
+    /** Right-click on a chest aboard (x, y, z: its cell). */
+    public static final byte OPEN = 4;
+    /** Sneak + right-click on a captain's wheel in the world: build the ship around it (deckId unused; x, y, z: world position). */
+    public static final byte ASSEMBLE = 5;
 
     byte kind;
     int deckId;
@@ -31,6 +37,12 @@ public class MessageHelm implements IMessage {
         m.x = x;
         m.y = y;
         m.z = z;
+        return m;
+    }
+
+    public static MessageHelm at(byte kind, int deckId, int x, int y, int z) {
+        MessageHelm m = take(deckId, x, y, z);
+        m.kind = kind;
         return m;
     }
 
@@ -53,10 +65,14 @@ public class MessageHelm implements IMessage {
     public void toBytes(ByteBuf buf) {
         buf.writeByte(kind);
         buf.writeInt(deckId);
-        if (kind == TAKE) {
+        if (kind == TAKE || kind == PLACE || kind == OPEN) {
             buf.writeShort(x);
             buf.writeShort(y);
             buf.writeShort(z);
+        } else if (kind == ASSEMBLE) {
+            buf.writeInt(x);
+            buf.writeInt(y);
+            buf.writeInt(z);
         } else if (kind == INPUT) {
             buf.writeByte(keys);
         }
@@ -66,10 +82,14 @@ public class MessageHelm implements IMessage {
     public void fromBytes(ByteBuf buf) {
         kind = buf.readByte();
         deckId = buf.readInt();
-        if (kind == TAKE) {
+        if (kind == TAKE || kind == PLACE || kind == OPEN) {
             x = buf.readShort();
             y = buf.readShort();
             z = buf.readShort();
+        } else if (kind == ASSEMBLE) {
+            x = buf.readInt();
+            y = buf.readInt();
+            z = buf.readInt();
         } else if (kind == INPUT) {
             keys = buf.readUnsignedByte();
         }
@@ -80,12 +100,18 @@ public class MessageHelm implements IMessage {
         public IMessage onMessage(MessageHelm m, MessageContext ctx) {
             EntityPlayerMP player = ctx.getServerHandler().player;
             player.getServerWorld().addScheduledTask(() -> {
+                if (m.kind == ASSEMBLE) {
+                    com.bglandolt.immersivevehicles.block.BlockCaptainsWheel.assemble(player, new net.minecraft.util.math.BlockPos(m.x, m.y, m.z));
+                    return;
+                }
                 Entity e = player.world.getEntityByID(m.deckId);
                 if (!(e instanceof EntityMovingPlatform) || e.isDead) return;
                 EntityMovingPlatform deck = (EntityMovingPlatform) e;
                 if (m.kind == TAKE) deck.helmTake(player, m.x, m.y, m.z);
                 else if (m.kind == RELEASE) deck.helmRelease(player);
                 else if (m.kind == INPUT) deck.helmInput(player, m.keys);
+                else if (m.kind == OPEN) deck.chestOpen(player, m.x, m.y, m.z);
+                else if (m.kind == PLACE) deck.helmPlace(player, m.x, m.y, m.z);
             });
             return null;
         }

@@ -1,0 +1,130 @@
+package com.bglandolt.immersivevehicles.structure;
+
+import com.bglandolt.immersivevehicles.core.Vec3;
+import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.inventory.ItemStackHelper;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.util.NonNullList;
+import net.minecraft.util.text.ITextComponent;
+import net.minecraft.util.text.TextComponentTranslation;
+
+/**
+ * A chest aboard a moving structure, opened while it moves or stands. Its items ARE the chest's
+ * saved data in the structure (the cell's tile entity NBT): every change is written there at once,
+ * so the structure's next save, its ledger backup and putting it back as blocks all see exactly
+ * what the players see. There is never a second copy to drift apart: one instance per chest, shared
+ * by everyone who has it open (EntityMovingPlatform#chestAt), dropped when the last one closes.
+ *
+ * Before the structure is put back as blocks, cleared, or turned into a wreck's place, everyone's
+ * screen on its chests is closed first (EntityMovingPlatform#closeChests), so nothing is changed
+ * mid-move. Server only.
+ */
+public final class StructureChest implements IInventory {
+    /** Reach to open and keep using a chest aboard, from the eyes, in the structure's frame. */
+    public static final double REACH = 6.0;
+    private static final int SIZE = 27;
+
+    private final EntityMovingPlatform deck;
+    public final int x, y, z;
+    private final NBTTagCompound data;
+    private final NonNullList<ItemStack> items = NonNullList.withSize(SIZE, ItemStack.EMPTY);
+    private final String name;
+    private int viewers;
+
+    public StructureChest(EntityMovingPlatform deck, int x, int y, int z, NBTTagCompound data) {
+        this.deck = deck;
+        this.x = x;
+        this.y = y;
+        this.z = z;
+        this.data = data;
+        this.name = data.hasKey("CustomName", 8) ? data.getString("CustomName") : "container.chest";
+        ItemStackHelper.loadAllItems(data, items);
+    }
+
+    /** Writes the items into the structure's saved data, and marks it for its next backup. */
+    private void writeBack() {
+        ItemStackHelper.saveAllItems(data, items, true);
+        deck.markContentsChanged();
+    }
+
+    public boolean hasViewers() { return viewers > 0; }
+
+    @Override public int getSizeInventory() { return SIZE; }
+
+    @Override
+    public boolean isEmpty() {
+        for (ItemStack s : items) if (!s.isEmpty()) return false;
+        return true;
+    }
+
+    @Override public ItemStack getStackInSlot(int index) { return items.get(index); }
+
+    @Override
+    public ItemStack decrStackSize(int index, int count) {
+        ItemStack out = ItemStackHelper.getAndSplit(items, index, count);
+        if (!out.isEmpty()) writeBack();
+        return out;
+    }
+
+    @Override
+    public ItemStack removeStackFromSlot(int index) {
+        ItemStack out = ItemStackHelper.getAndRemove(items, index);
+        writeBack();
+        return out;
+    }
+
+    @Override
+    public void setInventorySlotContents(int index, ItemStack stack) {
+        items.set(index, stack);
+        if (stack.getCount() > getInventoryStackLimit()) stack.setCount(getInventoryStackLimit());
+        writeBack();
+    }
+
+    @Override public int getInventoryStackLimit() { return 64; }
+
+    /** Changes inside a stack (its count changed in place by a container) land here. */
+    @Override public void markDirty() { writeBack(); }
+
+    /**
+     * Still reachable: the structure is running, and the player is within reach of this chest in
+     * the structure's current frame (it moves with them while they ride it). When this turns
+     * false, vanilla closes the screen on its own.
+     */
+    @Override
+    public boolean isUsableByPlayer(EntityPlayer player) {
+        if (deck.isDead || !deck.chestsOpen()) return false;
+        Vec3 eye = deck.getPose().local(new Vec3(player.posX, player.posY + player.getEyeHeight(), player.posZ));
+        double dx = eye.x - (x + 0.5), dy = eye.y - (y + 0.5), dz = eye.z - (z + 0.5);
+        return dx * dx + dy * dy + dz * dz <= REACH * REACH;
+    }
+
+    @Override public void openInventory(EntityPlayer player) { viewers++; }
+
+    @Override
+    public void closeInventory(EntityPlayer player) {
+        viewers = Math.max(0, viewers - 1);
+        if (viewers == 0) deck.chestClosed(this);
+    }
+
+    @Override public boolean isItemValidForSlot(int index, ItemStack stack) { return true; }
+    @Override public int getField(int id) { return 0; }
+    @Override public void setField(int id, int value) {}
+    @Override public int getFieldCount() { return 0; }
+
+    @Override
+    public void clear() {
+        items.clear();
+        writeBack();
+    }
+
+    @Override public String getName() { return name; }
+    @Override public boolean hasCustomName() { return data.hasKey("CustomName", 8); }
+
+    @Override
+    public ITextComponent getDisplayName() {
+        return hasCustomName() ? new net.minecraft.util.text.TextComponentString(name) : new TextComponentTranslation(name);
+    }
+}

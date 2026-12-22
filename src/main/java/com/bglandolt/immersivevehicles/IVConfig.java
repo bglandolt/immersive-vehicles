@@ -57,6 +57,44 @@ public final class IVConfig {
     @Config.Comment({"Whether an airship crash's explosion breaks blocks, as TNT does. Off: it only hurts and knocks back."})
     public static boolean crashBreaksTerrain = false;
 
+    @Config.Comment({"Sneak and right-click a captain's wheel placed in the world, with an empty hand, to turn the ship built",
+            "around it into a moving structure; sneak and right-click the wheel of a stopped one to put it back as blocks.",
+            "Off: only the /ivdeck commands make and place structures."})
+    public static boolean assembleFromWheel = true;
+
+    @Config.Comment({"Most blocks a ship found from its wheel may have. A ship touching the ground or a building is refused",
+            "instead of taking them with it."})
+    @Config.RangeInt(min = 1, max = 32768)
+    public static int maxAssembleBlocks = 4096;
+
+    @Config.Comment({"Blocks never taken into a ship found from its wheel: the ground, plants and ice it rests on or in.",
+            "Registry names. Air, liquids and unbreakable blocks are always left out."})
+    public static String[] assembleSkipBlocks = {
+            "minecraft:grass", "minecraft:dirt", "minecraft:stone", "minecraft:sand", "minecraft:gravel", "minecraft:clay",
+            "minecraft:mycelium", "minecraft:netherrack", "minecraft:end_stone", "minecraft:soul_sand", "minecraft:farmland",
+            "minecraft:grass_path", "minecraft:tallgrass", "minecraft:double_plant", "minecraft:red_flower",
+            "minecraft:yellow_flower", "minecraft:deadbush", "minecraft:leaves", "minecraft:leaves2", "minecraft:snow_layer",
+            "minecraft:ice", "minecraft:packed_ice", "minecraft:frosted_ice", "minecraft:waterlily", "minecraft:reeds",
+            "minecraft:cactus", "minecraft:vine", "minecraft:brown_mushroom", "minecraft:red_mushroom", "minecraft:sapling"};
+
+    @Config.Comment({"Ask other mods (land claims, spawn protection, villages) before taking a ship's blocks out of the world",
+            "or putting them back from the wheel, as if the player broke and placed each one. Refused anywhere: nothing changes."})
+    public static boolean askProtectionMods = true;
+
+    @Config.Comment({"Chests (and ender chests) on a moving structure open with a right-click while it moves or stands."})
+    public static boolean chestsAboard = true;
+
+    @Config.Comment({"STOPGAP until mobs can find paths on a structure: a mob standing on one, with a target on it and no path,",
+            "walks straight at its target. Off: mobs aboard only fight what they can reach."})
+    public static boolean deckMobSteering = true;
+
+    @Config.Comment({"Whether that stopgap also drives other mods' mobs. Off by default: their own fighting and waiting AI",
+            "(ToroQuest guards and archers, Immersive Spawning's ambushers) is left alone."})
+    public static boolean steerModdedMobs = false;
+
+    @Config.Comment({"No mob spawns inside a moving structure's blocks (natural spawning and spawners)."})
+    public static boolean noSpawnsInsideStructures = true;
+
     @Mod.EventBusSubscriber(modid = ImmersiveVehicles.MODID)
     public static final class Sync {
         private Sync() {}
