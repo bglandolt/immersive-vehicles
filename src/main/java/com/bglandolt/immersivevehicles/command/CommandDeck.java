@@ -45,7 +45,7 @@ import java.util.List;
  * /ivdeck place
  *     puts the nearest structure back into the world as normal blocks, at the nearest whole block.
  * /ivdeck clear confirm
- *     removes every moving structure in your world. Copies are kept in the world's
+ *     removes every loaded moving structure in your world. Copies are kept in the world's
  *     data/immersivevehicles/removed folder.
  * /ivdeck ledger
  *     lists the structures the crash-safety ledger knows about in your world.
