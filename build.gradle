@@ -40,6 +40,13 @@ minecraft {
 repositories {
     maven { url = 'https://maven.minecraftforge.net/' }
     mavenCentral()
+    // Immersive Library: the jar built in a clone of the library next to this one (../immersive-library, ./gradlew build), or in
+    // the folder given with -PimmersiveLibraryDir=... Every one of the owner's mods builds against that same local jar.
+    ivy {
+        url = file(findProperty('immersiveLibraryDir') ?: '../immersive-library/build/libs').toURI()
+        layout 'pattern', { artifact '[module]-1.12.2-[revision].[ext]' }
+        metadataSources { artifact() }
+    }
 }
 
 // Same exclusions as the owner's working 1.12.2 / ForgeGradle 3 setup.
@@ -54,6 +61,10 @@ configurations.all {
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860'
+    // Required (stage 5): Immersive Library's click claims, so a right-click on a captain's wheel isn't taken as a
+    // swing by Immersive Combat. The local development jar (repositories, above); when the library changes, build it,
+    // then this.
+    implementation fg.deobf('bglandolt:immersivelibrary:0.0.0-dev')
     // Core deck maths and ledger rules tests (no Minecraft needed): ./gradlew test
     testImplementation 'junit:junit:4.12'
 }

@@ -46,6 +46,20 @@ any local Gradle: `gradle wrapper --gradle-version 4.9`.
 
 2. API NAMES TO CHECK FIRST IF IT DOESN'T COMPILE
 --------------------------------------------------
+Stages 4 to 7b (Dec 20; build Immersive Library first, ../immersive-library):
+- client/HelmClient: net.minecraftforge.client.event.InputUpdateEvent
+  (getEntityPlayer(), getMovementInput()) and MovementInput's fields
+  moveForward, moveStrafe, jump, sneak, forwardKeyDown, backKeyDown,
+  leftKeyDown, rightKeyDown. AxisAlignedBB#calculateIntercept, #contains.
+- client/DeckSway: RenderLivingEvent.Pre/Post#getPartialRenderTick().
+- deck/TurnedDeckCollision: Entity fields collidedHorizontally,
+  collidedVertically, collided, stepHeight; Entity#fall(float, float).
+- block/BlockCaptainsWheel: BlockHorizontal.FACING, Mirror#toRotation,
+  BlockFaceShape. structure/BlockStructure#turned: IBlockState#withRotation.
+- entity/EntityMovingPlatform: World#newExplosion(entity, x, y, z, strength,
+  fire, damagesTerrain), World#getRainStrength/getThunderStrength(float),
+  EnumFacing.getHorizontal(int).
+
 - deck/DeckEvents: GetCollisionBoxesEvent getters getEntity(), getAabb(),
   getCollisionBoxesList(). Entity can be null (e.g. falling blocks): handled.
 - deck/DeckEvents: reflection on NetHandlerPlayServer "floatingTickCount" /
@@ -307,6 +321,81 @@ saved with the mobs aboard, not where the ledger was last written.
 
 5. IN-GAME TEST PLAN (the real acceptance test)
 -----------------------------------------------
+STAGES 4 TO 7b (Dec 20). Two clients where it says so; Immersive Combat
+installed for the wheel tests.
+Stage 4, turning:
+  T4-1 /ivdeck spawn 2 0.02 forward 90: stand, walk and jump on it for a
+       minute as it swings a quarter turn and back. Pass: nobody slides,
+       sinks or falls; the view turns smoothly with it.
+  T4-2 A deck with a wall and a one-block door, swinging 45: walk through
+       the door at 45 degrees. Pass: it's a door, walls feel as thick.
+  T4-3 Stairs and slabs on a swinging deck: walk up them mid-swing.
+  T4-4 A zombie and a guard aboard for ten swings, at the edges too; drop
+       items on it. Pass: none falls through or sticks in a wall.
+  T4-5 Second client: riders look fixed to the deck through the swing.
+  T4-6 Swing a long deck so its end meets a wall or a fence post. Pass: it
+       turns back before going in; a rider at that end isn't pushed in.
+  T4-7 /ivdeck place while it faces 90: blocks go back turned, stairs and
+       logs facing the right way, chests with their items. Then kill the
+       server mid-place (a big structure) and restart: one copy, the right
+       way round, every item there.
+  T4-8 /ivdeck place a structure facing 90 where a block refuses (a
+       protected spot, or a modded block that won't place), then kill the
+       server before the next autosave and restart. Pass: no leftover
+       blocks or chest where it tried to place; the structure still moves
+       with its chest and items (the ledger now saves the place's turn).
+Stage 5, the captain's wheel (build a deck with a wheel on it, on water for
+a boat, and /ivdeck assemble it):
+  T5-1 Right-click the wheel with a sword in the off hand: you take it, no
+       swing. Sneak lets go; right-clicking it again lets go.
+  T5-2 At the wheel W and S don't walk you off it; you stay standing; mouse
+       look is free.
+  T5-3 A second player can't take it while you hold it.
+  T5-4 From 6 blocks away, or from the ground beside it: can't take it.
+  T5-5 Sail forward, brake, reverse, coast; riders stay put on both clients.
+  T5-6 Steer a full circle: everyone turns with it, nobody slides.
+  T5-7 Sail into a shore: it stops at contact, nobody is pushed in.
+  T5-8 A second client with 300 ms of added lag walks the deck while you
+       steer: no corrections in the log, no rubberbanding.
+  T5-9 Quit while holding W: it coasts to a stop.
+  T5-10 Save and quit mid-voyage: it reloads where it was, still, nobody
+       at the wheel.
+  T5-11 Kill the server mid-voyage with a chest and a guard aboard: after
+       restart one ship, where its chunk last saved it, guard and items too.
+  T5-12 /ivdeck place on a ship facing 37 degrees: it turns to a quarter
+       turn by itself; place again: it goes back as blocks.
+  T5-13 Run a boat aground at about 30 degrees, and /ivdeck place it. Pass:
+       it goes back as blocks at once, on the nearest quarter turn, chests
+       full; it doesn't sit "turning" forever.
+  T5-14 With ToroQuest: get pinned by a werewolf (or turned into a sheep)
+       while at an airship's wheel, holding the sprint key. Pass: it stops
+       answering the wheel while you're held; a held player can't take a
+       wheel either.
+Stage 6, boats:
+  T6-1 A ship assembled on land doesn't answer the wheel; on water it does.
+  T6-2 Afloat it sways gently, more in rain and thunder; people standing on
+       it are drawn with the deck under their feet (watch from a second
+       client), and nobody slides or is corrected.
+Stage 7, airships (a ship that is at least a fifth wool):
+  T7-1 It floats where it was assembled, sways a little, holds its height.
+  T7-2 At the wheel: jump rises, the sprint key sinks, W/S/A/D as a boat.
+  T7-3 Land it slowly on the ground: it just stops.
+Stage 7b, crashes:
+  T7b-1 Fly it into a hill at full speed: an explosion where it hit, riders
+       hurt as by TNT, no blocks broken; it's a wreck you can walk on, the
+       wheel can't be taken; save and reload: still a wreck.
+  T7b-2 With crashBreaksTerrain=true: the explosion breaks blocks.
+  T7b-3 /forge tps with two ships sailing and five players aboard.
+  T7b-4 A big airship (20 or more wide) turning at full rate whose middle
+       grazes a treetop: it just stops, no explosion. Its far corner hitting
+       a cliff while turning: a crash.
+  T7b-5 Crash a big airship (or set off TNT beside a moving structure) and
+       watch /forge tps: no freeze at the explosion.
+  T7b-6 /ivdeck place a wreck that came down at an angle: it goes back as
+       blocks on the nearest quarter turn, chests full.
+
+STAGES 1 TO 3:
+
 Setup: creative or op. Fly a few blocks up into open air first: decks now
 stop at terrain (item 4), but tests a-h assume nothing is in the way.
 
@@ -594,6 +683,8 @@ h) PR #5 and the crash rebuild spot (Dec 19)
 8. RULES FOR WHOEVER CONTINUES
 ------------------------------
 - Don't change TQR's code. TQR integration is optional and separate, later.
-- Don't add a dependency on immersive-library unless the user says so.
+- Immersive Library is a required dependency from stage 5 on: the wheel is
+  taken with a right-click, which goes through its ClickClaims (decided by
+  the owner Dec 20: "Right-click is fine").
 - If you port code from MovingWorld, keep its Apache 2.0 notice and the MIT
   notice for Archimedes' Ships (see THIRD_PARTY_NOTICES.md and AUDIT.md).

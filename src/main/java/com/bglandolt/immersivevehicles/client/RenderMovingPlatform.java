@@ -67,10 +67,30 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         }
 
         // x, y, z = render-space position of the deck origin, already interpolated by the caller.
-        // Local block (bx, by, bz) was compiled at (bx, by, bz), so one translate places it all.
+        // Local block (bx, by, bz) was compiled at (bx, by, bz), so one translate places it all,
+        // and a turned deck (stage 4) turns about its pivot. GL turns the other way round to
+        // Minecraft's yaw, hence the minus.
         bindEntityTexture(deck);
         GlStateManager.pushMatrix();
         GlStateManager.translate(x, y, z);
+        double yaw = deck.getPrevYaw() + (deck.getYaw() - deck.getPrevYaw()) * partialTicks;
+        if (yaw != 0) {
+            com.bglandolt.immersivevehicles.core.Vec3 pivot = deck.getPivot();
+            GlStateManager.translate(pivot.x, 0, pivot.z);
+            GlStateManager.rotate((float) -yaw, 0, 1, 0);
+            GlStateManager.translate(-pivot.x, 0, -pivot.z);
+        }
+        // Stages 6 and 7: a boat afloat or an airship sways (drawn only; its floor stays level for
+        // walking). Roll about the deck's z axis, then pitch about its x, then heave, about the
+        // middle of the hull's bottom: the same turns DeckSway lifts riders by.
+        if (deck.isRocking()) {
+            com.bglandolt.immersivevehicles.core.Waves.Sway sway = deck.sway(partialTicks);
+            com.bglandolt.immersivevehicles.core.Vec3 c = deck.swayCentre();
+            GlStateManager.translate(c.x, c.y + sway.heave, c.z);
+            GlStateManager.rotate((float) sway.pitch, 1, 0, 0);
+            GlStateManager.rotate((float) sway.roll, 0, 0, 1);
+            GlStateManager.translate(-c.x, -c.y, -c.z);
+        }
         GlStateManager.disableLighting();
         GlStateManager.shadeModel(Minecraft.isAmbientOcclusionEnabled() ? GL11.GL_SMOOTH : GL11.GL_FLAT);
         GlStateManager.enableCull();

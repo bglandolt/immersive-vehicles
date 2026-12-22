@@ -14,4 +14,8 @@ public class CommonProxy {
     /** A rider-sync packet arrived (network thread). Only the client does anything with it. */
     public void onRiderSync(int deckId, int[] ids, float[] xyz) {
     }
+
+    /** A steered structure's pose arrived (network thread). Only the client does anything with it. */
+    public void onDeckPose(int deckId, long tick, double x, double y, double z, double yaw) {
+    }
 }

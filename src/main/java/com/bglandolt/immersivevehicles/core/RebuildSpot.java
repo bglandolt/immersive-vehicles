@@ -13,6 +13,8 @@ package com.bglandolt.immersivevehicles.core;
 public final class RebuildSpot {
     public double x, y, z;
     public long pathTick;
+    /** Which way it faced (stage 4); a steered structure (stage 5) is rebuilt facing this way. */
+    public double yaw;
     /** True once the structure was saved with its chunk at least once (else: where it was made). */
     public boolean saved;
 
@@ -26,6 +28,18 @@ public final class RebuildSpot {
     public void entitySaved(double x, double y, double z, long pathTick) {
         set(x, y, z, pathTick);
         saved = true;
+    }
+
+    /** {@link #made} for a structure that faces {@code yaw}. */
+    public void made(double x, double y, double z, double yaw, long pathTick) {
+        made(x, y, z, pathTick);
+        this.yaw = yaw;
+    }
+
+    /** {@link #entitySaved} for a structure that faces {@code yaw}. */
+    public void entitySaved(double x, double y, double z, double yaw, long pathTick) {
+        entitySaved(x, y, z, pathTick);
+        this.yaw = yaw;
     }
 
     private void set(double x, double y, double z, long pathTick) {

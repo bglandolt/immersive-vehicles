@@ -8,8 +8,10 @@ import java.util.Set;
 
 /**
  * The solid shape of a moving structure, as boxes in deck-local space (origin = the structure's
- * position). Translation only for now: world boxes are local boxes offset by the origin, so they
- * stay axis-aligned and exact. Rotation will need its own representation later; see AUDIT.md.
+ * position). Unturned, world boxes are local boxes offset by the origin, so they stay axis-aligned
+ * and exact. A turned structure (stage 4, {@link Pose}) is worked with in its own frame: bodies
+ * come into it ({@link Pose#localBody}) and collide with the local boxes there ({@link LocalMove});
+ * only on a quarter turn are its boxes handed to the world as they are ({@link #collectWorldBoxes(Pose, Box, List)}).
  *
  * Any block layout works, including partial blocks such as slabs, stairs and fences (stage 2).
  * Boxes are indexed by the block column (x, z) they stand in, so finding the few boxes near an
@@ -81,6 +83,57 @@ public final class DeckGeometry {
     public Box localBounds() { return localBounds; }
 
     public Box worldBounds(Vec3 origin) { return localBounds.offset(origin.x, origin.y, origin.z); }
+
+    /** Bounds in the world of the structure at {@code pose}: square to the world, around the turned hull. */
+    public Box worldBounds(Pose pose) { return pose.worldBounds(localBounds); }
+
+    /** Adds every local box that intersects {@code q} (deck-local) to {@code out}. */
+    public void collectLocalBoxes(Box q, List<Box> out) {
+        if (!localBounds.intersects(q)) return;
+        forEachInColumns(q, (i, local) -> {
+            if (local.intersects(q)) out.add(local);
+        });
+    }
+
+    /**
+     * World boxes that intersect {@code query}, for a structure at {@code pose}. Only exact on a
+     * quarter turn ({@link Pose#isSquare}), which is the only time they are handed to vanilla.
+     */
+    public void collectWorldBoxes(Pose pose, Box query, List<Box> out) {
+        if (pose.isUnturned()) {
+            collectWorldBoxes(pose.origin, query, out);
+            return;
+        }
+        if (!worldBounds(pose).intersects(query)) return;
+        Box q = pose.localBounds(query);
+        forEachInColumns(q, (i, local) -> {
+            if (!local.intersects(q)) return;
+            Box w = pose.worldBounds(local);
+            if (w.intersects(query)) out.add(w);
+        });
+    }
+
+    /** Indexes of the boxes that can touch something when the structure turns; built on first use. */
+    private int[] outline;
+
+    /**
+     * The boxes on the hull's outline: every box that isn't a whole block, and every whole block
+     * with an open neighbour cell on any horizontal side (diagonals included). A turn swings the
+     * hull's sides into whatever is beside it, and only the outline can touch it first.
+     */
+    public int[] outlineBoxes() {
+        if (outline != null) return outline;
+        java.util.Set<Integer> all = new java.util.LinkedHashSet<>();
+        for (int sx = -1; sx <= 1; sx++)
+            for (int sz = -1; sz <= 1; sz++)
+                if (sx != 0 || sz != 0) for (int i : leadingBoxes(sx, 0, sz)) all.add(i);
+        int[] out = new int[all.size()];
+        int n = 0;
+        for (int i : all) out[n++] = i;
+        java.util.Arrays.sort(out);
+        outline = out;
+        return out;
+    }
 
     /** Adds every world-space box that intersects {@code query} to {@code out}. Cheap bounds test first. */
     public void collectWorldBoxes(Vec3 origin, Box query, List<Box> out) {

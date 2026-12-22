@@ -1,6 +1,7 @@
 package com.bglandolt.immersivevehicles.client;
 
 import com.bglandolt.immersivevehicles.core.Box;
+import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.RemoteRiders;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
@@ -58,13 +59,13 @@ public final class ClientRiderSync {
                 it.remove();
                 continue;
             }
-            Vec3 o = ((EntityMovingPlatform) deckEntity).getOrigin();
+            Pose o = ((EntityMovingPlatform) deckEntity).getPose();
             for (Map.Entry<Integer, RemoteRiders.Track> t : riders.tracks().entrySet()) {
                 if (self != null && t.getKey() == self.getEntityId()) continue; // we carry ourselves
                 Entity e = world.getEntityByID(t.getKey());
                 if (e == null || e.isRiding()) continue;
-                Vec3 l = t.getValue().local();
-                e.setPosition(o.x + l.x, o.y + l.y, o.z + l.z);
+                Vec3 w = o.world(t.getValue().local());
+                e.setPosition(w.x, w.y, w.z);
             }
         }
     }
@@ -84,12 +85,12 @@ public final class ClientRiderSync {
         for (EntityMovingPlatform deck : DeckRegistry.get(world)) {
             if (deck.isDead || !deck.hasPath()) continue;
             if (deck.attached.contains(id)) { best = deck; break; }
-            if (best == null && deck.getGeometry().worldBounds(deck.getOrigin()).grow(REPORT_MARGIN).intersects(body)) best = deck;
+            if (best == null && deck.worldBounds().grow(REPORT_MARGIN).intersects(body)) best = deck;
         }
         if (best == null) return;
-        Vec3 o = best.getOrigin();
+        Vec3 l = best.getPose().local(new Vec3(self.posX, self.posY, self.posZ));
         IVNetwork.CHANNEL.sendToServer(new MessageOwnRider(best.getEntityId(), (int) (best.getPathTick() & 0x7FFFFFFF),
-                (float) (self.posX - o.x), (float) (self.posY - o.y), (float) (self.posZ - o.z)));
+                (float) l.x, (float) l.y, (float) l.z));
     }
 
     /** Forget everything when leaving a world. */

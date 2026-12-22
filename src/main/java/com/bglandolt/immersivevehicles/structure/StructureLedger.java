@@ -74,6 +74,15 @@ public final class StructureLedger implements LedgerDriver.Host {
         /** Where the blocks were assembled from (null for a loaded file), and where they were last put back. */
         @Nullable public BlockPos sourceOrigin, placedOrigin;
         /**
+         * Quarter turns the blocks were put back with at placedOrigin (stage 4), saved with it: every
+         * repair of that place (finishing it, or taking a failed one back out after a restart)
+         * must look at the turned blocks the world got, not the structure's own frame.
+         */
+        int placedTurn;
+        /** Not saved. placedStructure's turned copy, for {@link #placedCacheOf} turned {@link #placedCacheTurn} times. */
+        @Nullable BlockStructure placedCache, placedCacheOf;
+        int placedCacheTurn;
+        /**
          * Entity position and path tick when it was last saved with its chunk: where a rebuild goes,
          * so it matches the mobs and items aboard, saved with their chunks at the same moment
          * ({@link RebuildSpot}). Also the chunk to watch for its saved copy.
@@ -81,12 +90,14 @@ public final class StructureLedger implements LedgerDriver.Host {
         public final RebuildSpot spot = new RebuildSpot();
         /** Not saved. A new entity waiting to be spawned by a command. */
         @Nullable EntityMovingPlatform pending;
-        /** Not saved. The backup's blocks, read when first needed. */
+        /** Not saved. The structure's blocks in its own frame (the live entity's, or the backup's), read when first needed. */
         @Nullable BlockStructure cachedStructure;
         boolean cacheTried, rebuildFailedLogged;
         /** Not saved. False while a taken-in structure has no backup on disk yet (its write failed). */
         boolean backupOnDisk = true;
         @Nullable BlockStructure.PlaceResult lastPlace;
+        /** Not saved. A turned structure's blocks, turned to the world, while it is being put back (stage 4). */
+        @Nullable BlockStructure placing;
 
         Entry(UUID id, LedgerRules.Entry rules) {
             this.id = id;
@@ -139,7 +150,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         List<Entry> dropped = new ArrayList<>();
         for (Entry o : new ArrayList<>(entries.values())) {
             if (o.rules.state != LedgerRules.State.PLACED || o.placedOrigin == null) continue;
-            BlockStructure os = structureOf(o);
+            BlockStructure os = placedStructure(o);
             if (os != null && captured.overlaps(source, os, o.placedOrigin)) {
                 dropEntry(o.rules);
                 dropped.add(o);
@@ -195,17 +206,62 @@ public final class StructureLedger implements LedgerDriver.Host {
      * this returns false (and the structure keeps moving, untouched) if a block was refused anyway.
      */
     public boolean place(EntityMovingPlatform deck, BlockPos at) {
-        Entry e = entryFor(deck);
+        return placeAt(entryFor(deck), at, 0);
+    }
+
+    private boolean placeAt(Entry e, BlockPos at, int quarters) {
         BlockPos was = e.placedOrigin;
+        int wasTurn = e.placedTurn;
         e.placedOrigin = at;
+        e.placedTurn = quarters;
         try {
             return LedgerDriver.place(this, e.rules);
         } catch (RuntimeException ex) {
-            if (e.rules.state == LedgerRules.State.MOVING) e.placedOrigin = was;
+            if (e.rules.state == LedgerRules.State.MOVING) {
+                e.placedOrigin = was;
+                e.placedTurn = wasTurn;
+            }
             e.lastPlace = null;
             ImmersiveVehicles.LOG.error("Placing failed", ex);
             return false;
         }
+    }
+
+    /**
+     * Puts back a structure that faces a quarter turn (stage 4): its blocks turned to the world,
+     * {@code turned}, go in at {@code at}. The turned copy becomes the backup, marked with how
+     * many quarter turns it carries ("Turned"), BEFORE the ledger says PLACED, so every repair
+     * after a crash (a half-saved place filled in, leftovers taken out) reads the same turned blocks
+     * the world got, never the unturned ones. If the place doesn't happen, the structure goes on
+     * moving and its normal backup is written back; a rebuild from a backup still marked turned
+     * turns it back first (EntityMovingPlatform.fromBackup), so nothing ends up facing wrong.
+     */
+    public boolean placeTurned(EntityMovingPlatform deck, BlockPos at, BlockStructure turned, int quarters) {
+        Entry e = entryFor(deck);
+        NBTTagCompound tag = new NBTTagCompound();
+        deck.writeStructureAndPath(tag);
+        tag.setTag("Structure", turned.writeNBT(true));
+        tag.setInteger("Turned", quarters);
+        if (!writeAtomically(backupFile(e.id), tag)) {
+            ImmersiveVehicles.LOG.error("Could not write the turned backup of moving structure {}; it was not put back", e.id);
+            return false;
+        }
+        e.placing = turned;
+        boolean ok;
+        try {
+            ok = placeAt(e, at, quarters);
+        } finally {
+            e.placing = null;
+        }
+        if (!ok && e.rules.state == LedgerRules.State.MOVING) {
+            NBTTagCompound back = new NBTTagCompound();
+            deck.writeStructureAndPath(back);
+            if (!writeAtomically(backupFile(e.id), back)) {
+                ImmersiveVehicles.LOG.warn("Could not write back the normal backup of moving structure {}; the turned one "
+                        + "stays and is turned back if it is ever rebuilt", e.id);
+            }
+        }
+        return ok;
     }
 
     /** The result of the last place, for the command's message. */
@@ -370,10 +426,12 @@ public final class StructureLedger implements LedgerDriver.Host {
             t.setString("Rules", e.rules.encode());
             if (e.sourceOrigin != null) t.setLong("Source", e.sourceOrigin.toLong());
             if (e.placedOrigin != null) t.setLong("Placed", e.placedOrigin.toLong());
+            if (e.placedTurn != 0) t.setInteger("PlacedTurn", e.placedTurn);
             t.setDouble("X", e.spot.x);
             t.setDouble("Y", e.spot.y);
             t.setDouble("Z", e.spot.z);
             t.setLong("PathTick", e.spot.pathTick);
+            if (e.spot.yaw != 0) t.setDouble("Yaw", e.spot.yaw);
             t.setBoolean("Saved", e.spot.saved);
             list.appendTag(t);
         }
@@ -418,7 +476,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         }
         NBTTagCompound backup = readBackup(e.id);
         EntityMovingPlatform d = backup == null ? null
-                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.spot.pathTick, ledgerId);
+                : EntityMovingPlatform.fromBackup(world, backup, e.id, r.gen, tick, e.spot, ledgerId);
         if (d == null) {
             if (!e.rebuildFailedLogged) {
                 e.rebuildFailedLogged = true;
@@ -444,7 +502,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     public void removeBlocks(LedgerRules.Entry r, Area a) {
         Entry e = of(r);
         BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
-        BlockStructure s = structureOf(e);
+        BlockStructure s = a == Area.SOURCE ? structureOf(e) : placedStructure(e);
         if (origin == null || s == null) return;
         int n = s.removeMatching(world, origin, this::ownedByPlaced);
         if (n > 0 && e.pending == null && live(e) == null) {
@@ -458,7 +516,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     private boolean ownedByPlaced(BlockPos p) {
         for (Entry o : entries.values()) {
             if (o.rules.state != LedgerRules.State.PLACED || o.placedOrigin == null) continue;
-            BlockStructure s = structureOf(o);
+            BlockStructure s = placedStructure(o);
             if (s != null && s.covers(o.placedOrigin, p)) return true;
         }
         return false;
@@ -467,8 +525,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     @Override
     public boolean placeBlocks(LedgerRules.Entry r) {
         Entry e = of(r);
-        EntityMovingPlatform d = live(e);
-        BlockStructure s = d != null ? d.getStructure() : structureOf(e);
+        BlockStructure s = placedStructure(e);
         if (s == null || e.placedOrigin == null) return false;
         // Made before the first block, so an undo still knows what was set if a block throws.
         e.lastPlace = new BlockStructure.PlaceResult();
@@ -479,7 +536,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     @Override
     public void undoPlace(LedgerRules.Entry r) {
         Entry e = of(r);
-        BlockStructure s = structureOf(e);
+        BlockStructure s = placedStructure(e);
         try {
             if (s != null && e.lastPlace != null) s.undoPlace(world, e.lastPlace);
         } finally {
@@ -490,7 +547,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     @Override
     public LedgerRules.PlaceCheck checkPlace(LedgerRules.Entry r) {
         Entry e = of(r);
-        BlockStructure s = structureOf(e);
+        BlockStructure s = placedStructure(e);
         if (s == null || e.placedOrigin == null) return LedgerRules.PlaceCheck.COMPLETE; // nothing to compare with: leave it be
         LedgerRules.PlaceCheck c = s.checkPlaced(world, e.placedOrigin);
         if (c == LedgerRules.PlaceCheck.BLOCKED) {
@@ -503,7 +560,7 @@ public final class StructureLedger implements LedgerDriver.Host {
     @Override
     public void fillPlace(LedgerRules.Entry r) {
         Entry e = of(r);
-        BlockStructure s = structureOf(e);
+        BlockStructure s = placedStructure(e);
         if (s == null || e.placedOrigin == null) return;
         int n = s.fillMissing(world, e.placedOrigin);
         ImmersiveVehicles.LOG.warn("Moving structure {} was being put back at {} when the server stopped and only part of it was "
@@ -518,7 +575,7 @@ public final class StructureLedger implements LedgerDriver.Host {
         if (a == Area.SOURCE && !r.needSourceCleanup) return false;
         if (a == Area.PLACED && !(r.needPlacedCleanup || r.needPlaceCheck)) return false;
         BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
-        BlockStructure s = structureOf(e);
+        BlockStructure s = a == Area.SOURCE ? structureOf(e) : placedStructure(e);
         if (origin == null || s == null) return false;
         for (long key : chunksOf(origin, s)) if (!chunkLoaded((int) (key >> 32), (int) key)) return false;
         return true;
@@ -536,7 +593,7 @@ public final class StructureLedger implements LedgerDriver.Host {
             keys.add(key(MathHelper.floor(e.spot.x) >> 4, MathHelper.floor(e.spot.z) >> 4));
         } else {
             BlockPos origin = a == Area.SOURCE ? e.sourceOrigin : e.placedOrigin;
-            BlockStructure s = structureOf(e);
+            BlockStructure s = a == Area.SOURCE ? structureOf(e) : placedStructure(e);
             if (origin == null || s == null) return false;
             keys.addAll(chunksOf(origin, s));
         }
@@ -565,11 +622,11 @@ public final class StructureLedger implements LedgerDriver.Host {
     }
 
     private void noteAt(Entry e, EntityMovingPlatform d) {
-        e.spot.made(d.posX, d.posY, d.posZ, d.getPathTick());
+        e.spot.made(d.posX, d.posY, d.posZ, d.getYaw(), d.getPathTick());
     }
 
     private static void savedAt(Entry e, EntityMovingPlatform d) {
-        e.spot.entitySaved(d.posX, d.posY, d.posZ, d.getPathTick());
+        e.spot.entitySaved(d.posX, d.posY, d.posZ, d.getYaw(), d.getPathTick());
     }
 
     /**
@@ -673,10 +730,12 @@ public final class StructureLedger implements LedgerDriver.Host {
                 Entry e = new Entry(t.getUniqueId("Id"), LedgerRules.Entry.decode(t.getString("Rules")));
                 if (t.hasKey("Source")) e.sourceOrigin = BlockPos.fromLong(t.getLong("Source"));
                 if (t.hasKey("Placed")) e.placedOrigin = BlockPos.fromLong(t.getLong("Placed"));
+                e.placedTurn = t.getInteger("PlacedTurn");
                 e.spot.x = t.getDouble("X");
                 e.spot.y = t.getDouble("Y");
                 e.spot.z = t.getDouble("Z");
                 e.spot.pathTick = t.getLong("PathTick");
+                e.spot.yaw = t.getDouble("Yaw");
                 e.spot.saved = t.getBoolean("Saved");
                 LedgerRules.afterRestart(e.rules);
                 read.put(e.id, e);
@@ -722,10 +781,33 @@ public final class StructureLedger implements LedgerDriver.Host {
                 e.cachedStructure = d.getStructure();
             } else {
                 NBTTagCompound tag = readBackup(e.id);
-                if (tag != null && tag.hasKey("Structure")) e.cachedStructure = BlockStructure.readNBT(tag.getCompoundTag("Structure"));
+                if (tag != null && tag.hasKey("Structure")) {
+                    BlockStructure s = BlockStructure.readNBT(tag.getCompoundTag("Structure"));
+                    // A backup written for a turned place (placeTurned) faces the world: turn it back.
+                    int turned = tag.getInteger("Turned");
+                    e.cachedStructure = s == null || turned == 0 ? s : s.turned(4 - turned);
+                }
             }
         }
         return e.cachedStructure;
+    }
+
+    /**
+     * The blocks as they go (or went) into the world at placedOrigin: the structure turned by the
+     * place's quarter turns. While a turned place runs, the very blocks the command checked.
+     */
+    @Nullable
+    private BlockStructure placedStructure(Entry e) {
+        if (e.placing != null) return e.placing;
+        BlockStructure s = structureOf(e);
+        if (s == null || e.placedTurn == 0) return s;
+        // Kept: a repair asks once per block (ownedByPlaced), and turning copies the whole grid.
+        if (e.placedCacheOf != s || e.placedCacheTurn != e.placedTurn) {
+            e.placedCache = s.turned(e.placedTurn);
+            e.placedCacheOf = s;
+            e.placedCacheTurn = e.placedTurn;
+        }
+        return e.placedCache;
     }
 
     /** Keeps a copy of a structure the mod is about to remove, in case a rule here is wrong. */

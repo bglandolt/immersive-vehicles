@@ -3,6 +3,8 @@ package com.bglandolt.immersivevehicles.deck;
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.CarrySolver;
+import com.bglandolt.immersivevehicles.core.Pose;
+import com.bglandolt.immersivevehicles.core.PoseCarry;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
 import com.bglandolt.immersivevehicles.structure.StructureLedger;
@@ -50,7 +52,11 @@ public class DeckEvents {
         List<Box> found = new ArrayList<>();
         for (EntityMovingPlatform deck : decks) {
             if (deck.isDead || !deck.hasPath()) continue;
-            deck.getGeometry().collectWorldBoxes(deck.getOrigin(), query, found);
+            // A deck on a quarter turn (most of all, one that never turns) is square to the world:
+            // vanilla collides with its exact boxes. At any other angle vanilla can't, so the deck
+            // is left out here and met in its own frame after vanilla's move (TurnedDeckCollision).
+            Pose pose = deck.getPose();
+            if (pose.isSquare()) deck.getGeometry().collectWorldBoxes(pose, query, found);
         }
         for (Box b : found) event.getCollisionBoxesList().add(McBox.toMc(b));
     }
@@ -164,9 +170,9 @@ public class DeckEvents {
         Box targetBox = McBox.of(target.getEntityBoundingBox());
         for (EntityMovingPlatform deck : decks) {
             if (deck.isDead || !deck.hasPath()) continue;
-            Vec3 o = deck.getOrigin();
-            if (!CarrySolver.isGrounded(deck.getGeometry(), o, mobBox)) continue;
-            Box b = deck.getGeometry().worldBounds(o);
+            Pose o = deck.getPose();
+            if (!PoseCarry.isGrounded(deck.getGeometry(), o, mobBox)) continue;
+            Box b = deck.worldBounds();
             Box onDeck = new Box(b.minX - 1, b.minY, b.minZ - 1, b.maxX + 1, b.maxY + 3, b.maxZ + 1);
             if (!onDeck.intersects(targetBox)) continue;
             mob.getMoveHelper().setMoveTo(target.posX, target.posY, target.posZ, 1.0D);
