@@ -9,6 +9,8 @@ Written Dec 16, 2026. Sources audited (clones, read only):
 
 No upstream code has been copied into this project yet. See "Recommendation" for why.
 
+**Since this audit (Dec 19).** Where sections 6 and 9 describe "ours", they describe the stage 1 prototype. The code has since added, all written fresh: riders synced relative to the deck for other clients (stage 1b, the idea section 9 calls worth building next); building a structure from placed blocks and putting it back (stage 2); loading .rcst files (stage 3); a server check on players aboard, which puts back a player who fails it and excuses the flying kick only for players it saw standing on a deck in the last second (review item 2, so section 6 point 4 no longer holds in full); a crash-safe ledger with a backup of each structure on disk, so a structure no longer lives only in its entity's NBT (item 3); and structures that stop at terrain and at each other (item 4). HANDOFF.txt describes the code as it is now.
+
 ## 1. Short answer
 
 - **Neither mod lets anyone stand on a moving ship.** That is the one thing stage 1 needs, and it is missing upstream, not just buggy.

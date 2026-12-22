@@ -10,6 +10,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
+import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -131,6 +133,56 @@ public class RcstReaderTest {
         } catch (IOException expected) {
             // fine
         }
+    }
+
+    /**
+     * The two small .rcst files in src/test/resources/rcst, written for this project by
+     * tools/make_rcst_fixtures.py in Recurrent Complex's layout (no outside structure copied).
+     */
+    private static RcstReader.Result fixture(String name) throws IOException {
+        try (InputStream in = RcstReaderTest.class.getResourceAsStream("/rcst/" + name)) {
+            if (in == null) fail("missing test file rcst/" + name);
+            return RcstReader.read(in);
+        }
+    }
+
+    @Test
+    public void readsTheDeckWithAChest() throws IOException {
+        RcstReader.Result r = fixture("deck_chest_3x3.rcst");
+        BlockGrid g = r.grid;
+        assertEquals(3, g.sizeX);
+        assertEquals(2, g.sizeY);
+        assertEquals(3, g.sizeZ);
+        for (int x = 0; x < 3; x++) {
+            for (int z = 0; z < 3; z++) {
+                assertEquals("minecraft:planks:0", r.palette.get(g.get(x, 0, z) - 1).toString());
+            }
+        }
+        assertEquals("minecraft:chest:2", r.palette.get(g.get(1, 1, 1) - 1).toString());
+        assertEquals("minecraft:fence:0", r.palette.get(g.get(0, 1, 0) - 1).toString());
+        assertEquals("minecraft:fence:0", r.palette.get(g.get(2, 1, 0) - 1).toString());
+        assertEquals("marker is empty", 0, g.get(2, 1, 2));
+        assertEquals(1, r.markerBlocks);
+        assertEquals(12, g.countFilled());
+
+        // The chest's contents come along at its own position.
+        List<Object> tiles = NbtReader.list(NbtReader.readRoot(new ByteArrayInputStream(r.worldDataNbt)), "tileEntities");
+        assertEquals(1, tiles.size());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> chest = (Map<String, Object>) tiles.get(0);
+        assertEquals(1, NbtReader.getInt(chest, "x"));
+        assertEquals(1, NbtReader.getInt(chest, "y"));
+        assertEquals(1, NbtReader.getInt(chest, "z"));
+        assertEquals(1, NbtReader.list(chest, "Items").size());
+    }
+
+    @Test
+    public void readsASingleBlockTypeRaft() throws IOException {
+        RcstReader.Result r = fixture("raft_spruce_2x2.rcst");
+        assertEquals(1, r.palette.size());
+        assertEquals("minecraft:planks:1", r.palette.get(0).toString());
+        assertEquals(4, r.grid.countFilled());
+        assertEquals(0, r.markerBlocks);
     }
 
     /**
