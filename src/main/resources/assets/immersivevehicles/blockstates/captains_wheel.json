@@ -1,8 +1,49 @@
 {
     "variants": {
-        "facing=north": { "model": "immersivevehicles:captains_wheel" },
-        "facing=south": { "model": "immersivevehicles:captains_wheel", "y": 180 },
-        "facing=west":  { "model": "immersivevehicles:captains_wheel", "y": 270 },
-        "facing=east":  { "model": "immersivevehicles:captains_wheel", "y": 90 }
+        "facing=north,part=all": {
+            "model": "immersivevehicles:captains_wheel"
+        },
+        "facing=north,part=stand": {
+            "model": "immersivevehicles:captains_wheel_stand"
+        },
+        "facing=north,part=wheel": {
+            "model": "immersivevehicles:captains_wheel_rim"
+        },
+        "facing=south,part=all": {
+            "model": "immersivevehicles:captains_wheel",
+            "y": 180
+        },
+        "facing=south,part=stand": {
+            "model": "immersivevehicles:captains_wheel_stand",
+            "y": 180
+        },
+        "facing=south,part=wheel": {
+            "model": "immersivevehicles:captains_wheel_rim",
+            "y": 180
+        },
+        "facing=west,part=all": {
+            "model": "immersivevehicles:captains_wheel",
+            "y": 270
+        },
+        "facing=west,part=stand": {
+            "model": "immersivevehicles:captains_wheel_stand",
+            "y": 270
+        },
+        "facing=west,part=wheel": {
+            "model": "immersivevehicles:captains_wheel_rim",
+            "y": 270
+        },
+        "facing=east,part=all": {
+            "model": "immersivevehicles:captains_wheel",
+            "y": 90
+        },
+        "facing=east,part=stand": {
+            "model": "immersivevehicles:captains_wheel_stand",
+            "y": 90
+        },
+        "facing=east,part=wheel": {
+            "model": "immersivevehicles:captains_wheel_rim",
+            "y": 90
+        }
     }
 }

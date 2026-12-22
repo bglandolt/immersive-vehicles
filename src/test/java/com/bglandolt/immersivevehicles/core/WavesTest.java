@@ -52,4 +52,14 @@ public class WavesTest {
             assertEquals(x1, x1, 0);
         }
     }
+
+    @Test
+    public void scaledSway() {
+        Waves.Sway s = Waves.at(1234, 10, 20, 1, false);
+        assertTrue(Waves.scaled(s, 0) == Waves.NONE);
+        assertTrue(Waves.scaled(s, 1) == s);
+        Waves.Sway d = Waves.scaled(s, 2);
+        assertTrue(Math.abs(d.pitch - 2 * s.pitch) < 1e-12 && Math.abs(d.roll - 2 * s.roll) < 1e-12
+                && Math.abs(d.heave - 2 * s.heave) < 1e-12);
+    }
 }
