@@ -44,14 +44,14 @@ Each stage ends with something you can test in-game. Later stages may change as 
 | # | Stage | What you can do at the end | Main risk |
 |---|---|---|---|
 | 1 | **Walkable moving platform** (built, not yet compiled or tested in-game) | Two players and a guard walk, jump and fight on a 5x5 deck moving on a fixed route | First compile and in-game test on your PC |
-| 1b | Riders synced relative to the deck (only if 1 shows other players trailing behind) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
-| 2 | **Any block shape** | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
-| 3 | **Load a .rcst file** | `/…spawn <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
-| 4 | **Turning (yaw)** | The structure turns while people stand on it. Riders turn with it, and the camera turns smoothly | Vanilla collision only knows boxes that are square to the world. Needs a design spike (see below) |
-| 5 | **Steering and sailing** | Use the captain's wheel block to steer with movement keys. Sails or engine blocks give speed. It stops when it hits land | Movement is no longer a fixed route, so the server has to send it. Rubberbanding risk returns |
-| 6 | **Floating and rocking** | A boat sits at the waterline, bobs and rocks with waves, and people stay standing | Tilted floors don't exist in vanilla collision (see below) |
-| 7 | **Airships** | Balloon or lift blocks give lift; rise, sink and sail in the air | Mostly stage 5 and 6 work reused |
-| 7b | **Crashing** | Fly a blimp into the ground or a hill hard enough and it explodes like TNT where it hits | Deciding what the explosion breaks, and what's left of the blimp (see below) |
+| 1b | Riders synced relative to the deck (built Dec 18, not yet compiled) | Other players and mobs look fixed to the deck on everyone's screen | Small network message; idea from Immersive Vehicles |
+| 2 | **Any block shape** (built Dec 18, not yet compiled; written fresh, no MovingWorld code) | Spawn a deck from blocks you select in the world (any shape, stairs and slabs included), walk on it, put it back into the world | Rendering many blocks without TPS or FPS cost. Port MovingWorld's renderer and assembler, with credit |
+| 3 | **Load a .rcst file** (built Dec 18, not yet compiled; reader tested on 187 real .rcst files) | `/ivdeck load <file>` turns a .rcst into that moving structure. Chests keep their contents | Mapping RC's marker blocks. Files from mods that aren't installed (skip unknown blocks with a warning) |
+| 4 | **Turning (yaw)** (built Dec 20, not yet compiled; headless-tested) | The structure turns while people stand on it. Riders turn with it, and the camera turns smoothly. `/ivdeck spawn 2 0.02 forward 90` swings a deck a quarter turn and back; `/ivdeck place` puts a structure back at a quarter turn | Vanilla collision only knows boxes that are square to the world: off a quarter turn, collision runs in the deck's own frame after vanilla's move (TurnedDeckCollision) |
+| 5 | **Steering and sailing** (built Dec 20, not yet compiled; headless-tested) | Use the captain's wheel block to steer with movement keys. It stops when it hits land. Speed is a config setting for now (`boatTopSpeed`); sails or engines aren't built | Movement is no longer a fixed route, so the server sends poses and clients play them back 2 ticks behind, so the rider check still pairs exactly |
+| 6 | **Floating and rocking** (built Dec 20, not yet compiled; headless-tested) | A steered structure with water under its hull is a boat: it answers the wheel only afloat, and sways (heave, pitch, roll, gentle, bigger in rain and thunder) while people stay standing. It floats at the height it was built at | Tilted floors don't exist in vanilla collision: the sway is drawn, the floor stays level, riders are drawn lifted with it |
+| 7 | **Airships** (built Dec 20, not yet compiled) | A steered structure that is at least a fifth wool (`liftBlocks`, `liftShare`) is an airship: it holds its height in the air, sways gently, and the wheel flies it, jump to rise and the sprint key to sink | Mostly stage 5 and 6 work reused |
+| 7b | **Crashing** (built Dec 20, not yet compiled; headless-tested) | Fly an airship into the ground or a hill at `crashSpeed` (0.12) or faster and vanilla's explosion goes off where it hit, from a small pop up to TNT at top speed; it is left a still wreck you can walk on, its wheel dead. Slower landings just stop it. It breaks no blocks unless `crashBreaksTerrain` is on | Decided: no terrain damage by default, a config option |
 | 8 | **Saving and safety** | Vehicles survive restarts and crashes, load their chunks while crewed, and respect size limits | Chunk loading cost and lost vehicles. Keep a recovery copy |
 
 Docking, damage and a vehicle editor screen aren't in the plan unless you ask for them.
@@ -101,10 +101,12 @@ Still open for this stage (in the list below): whether the explosion breaks terr
 
 ## Decisions for you
 
-1. **Where .rcst files come from.** Options: a folder of ours under `config/`, Recurrent Complex's own structures folder when it's installed, or both.
-2. **Does Recurrent Complex need to be installed?** The plan says no: we read the file ourselves.
-3. **Random block swaps.** Should a .rcst's "transformers" (random block swaps) apply when it becomes a vehicle? The plan says no: the vehicle matches the saved blocks.
-4. **Size limit** for a vehicle, to protect TPS. Suggest starting at 32x32x32.
+Defaults picked on Dec 18 so building could start. Each is one setting, easy to change:
+
+1. **Where .rcst files come from.** Default: both. `config/immersivevehicles/structures` first, then `structures/active` and `structures/inactive` (where Recurrent Complex keeps its files; folder names not checked in-game yet). Setting: `structureFolders` in `config/immersivevehicles.cfg`.
+2. **Does Recurrent Complex need to be installed?** No: built that way, we read the file ourselves.
+3. **Random block swaps.** Not applied: the vehicle matches the saved blocks.
+4. **Size limit:** 32 blocks on each side. Setting: `maxStructureSize` (1 to 128).
 5. ~~Wave look~~: decided Dec 17. The boat sways on normal water, and visible waves are left to players' own shaders.
-6. **Crash explosions:** do they break terrain blocks, or only hurt and knock back? (What's left afterwards is decided: a wreck that can't be flown.)
-7. Still open from before: mod name, project licence, and the immersive-library dependency.
+6. **Crash explosions:** default (Dec 20): they only hurt and knock back; `crashBreaksTerrain` in the config makes them break blocks as TNT does. (What's left afterwards is decided: a wreck that can't be flown.)
+7. Still open from before: mod name, project licence, and the immersive-library dependency. Defaults until then: working name "Immersive Vehicles (working name)" and mod id `immersivevehicles` (`ImmersiveVehicles.java`, `mcmod.info`, `build.gradle`), no licence file. Immersive Library: a required dependency from stage 5 on, for taking the captain's wheel with a right-click (decided Dec 20).

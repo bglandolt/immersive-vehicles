@@ -3,17 +3,21 @@ package com.bglandolt.immersivevehicles.deck;
 import com.bglandolt.immersivevehicles.ImmersiveVehicles;
 import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.CarrySolver;
+import com.bglandolt.immersivevehicles.core.Pose;
+import com.bglandolt.immersivevehicles.core.PoseCarry;
 import com.bglandolt.immersivevehicles.core.Vec3;
 import com.bglandolt.immersivevehicles.entity.EntityMovingPlatform;
+import com.bglandolt.immersivevehicles.structure.StructureLedger;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.NetHandlerPlayServer;
-import net.minecraft.util.math.AxisAlignedBB;
-import net.minecraft.world.World;
+import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.event.entity.living.LivingEvent;
 import net.minecraftforge.event.world.GetCollisionBoxesEvent;
+import net.minecraftforge.event.world.WorldEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
@@ -32,10 +36,10 @@ public class DeckEvents {
      * Forge fires this from World.getCollisionBoxes, which Entity.move uses.
      *
      * Skipped for server-side players on purpose: the client already collided its player with the
-     * deck (at the client's view of the deck) and the server only checks the result. Adding the boxes
-     * here would make the server's check disagree whenever the two views differ slightly, which
-     * vanilla answers by teleporting the player back (rubberbanding). Trade-off: the server trusts
-     * the client about deck collision, as vanilla already does for most player movement.
+     * deck (at the client's view of the deck, which runs about half a ping behind the server's).
+     * Adding the boxes to vanilla's own check would compare against the wrong frame and teleport
+     * honest players back (rubberbanding). Instead RiderSyncServer checks each player against the
+     * deck in the frame the client was actually in, and corrects them if they went through it.
      */
     @SubscribeEvent
     public void onCollisionBoxes(GetCollisionBoxesEvent event) {
@@ -48,9 +52,29 @@ public class DeckEvents {
         List<Box> found = new ArrayList<>();
         for (EntityMovingPlatform deck : decks) {
             if (deck.isDead || !deck.hasPath()) continue;
-            deck.getGeometry().collectWorldBoxes(deck.getOrigin(), query, found);
+            // A deck on a quarter turn (most of all, one that never turns) is square to the world:
+            // vanilla collides with its exact boxes. At any other angle vanilla can't, so the deck
+            // is left out here and met in its own frame after vanilla's move (TurnedDeckCollision).
+            Pose pose = deck.getPose();
+            if (pose.isSquare()) deck.getGeometry().collectWorldBoxes(pose, query, found);
         }
         for (Box b : found) event.getCollisionBoxesList().add(McBox.toMc(b));
+    }
+
+    /**
+     * A structure is solid from the moment it joins the world (spawned, read back from a chunk, or
+     * sent to a client), not from its first update. Mobs read from the same chunks can tick before
+     * it, and near the edge of the loaded area the world may not update it at all while a mob on
+     * its far end is updated: either way they'd fall through a floor that isn't there yet. The
+     * ledger hasn't checked it yet at this point, so other structures ignore it until it has
+     * (EntityMovingPlatform#checkMove); a stale copy the check removes is solid for a tick at most.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onEntityJoinWorld(EntityJoinWorldEvent event) {
+        Entity e = event.getEntity();
+        if (event.isCanceled() || !(e instanceof EntityMovingPlatform) || e.isDead) return;
+        EntityMovingPlatform deck = (EntityMovingPlatform) e;
+        if (deck.hasPath()) DeckRegistry.ensure(deck);
     }
 
     // ------------------------------------------------------------------ server tick
@@ -59,7 +83,28 @@ public class DeckEvents {
     public void onWorldTick(TickEvent.WorldTickEvent event) {
         if (event.phase == TickEvent.Phase.END && !event.world.isRemote) {
             DeckTicker.tickWorld(event.world, null);
+            if (event.world.getTotalWorldTime() % 100 == 0) {
+                StructureLedger ledger = StructureLedger.get(event.world);
+                if (ledger != null) ledger.repairAll();
+            }
         }
+    }
+
+    // ------------------------------------------------------------------ ledger saves (review item 3)
+
+    /** Autosave or /save-all: the ledger notes which copy of each structure is being written. */
+    @SubscribeEvent
+    public void onWorldSave(WorldEvent.Save event) {
+        if (event.getWorld().isRemote) return;
+        StructureLedger ledger = StructureLedger.get(event.getWorld());
+        if (ledger != null) ledger.onWorldSave();
+    }
+
+    /** Server stop or a dimension unloading: everything is on disk, so pending checks can end. */
+    @SubscribeEvent
+    public void onWorldUnload(WorldEvent.Unload event) {
+        if (!event.getWorld().isRemote) StructureLedger.onWorldUnload(event.getWorld());
+        DeckRegistry.forget(event.getWorld()); // both sides: a client world left behind stays in memory otherwise
     }
 
     // ------------------------------------------------------------------ "flying is not enabled" kick
@@ -70,14 +115,15 @@ public class DeckEvents {
     /**
      * Vanilla kicks a player who stays 80 ticks with no block under them unless allow-flight is on.
      * A deck is not a block, so players standing on one would be kicked after 4 seconds. Reset the
-     * counter while the player is near a deck. Reflection on a private field: the names below are
-     * NOT verified here (see HANDOFF.txt, test 6).
+     * counter while the server has recently seen the player standing on (or within 2 blocks above)
+     * a deck, by its own check (review item 2); being merely near a deck no longer excuses flying.
+     * Reflection on a private field: the names below are NOT verified here (see HANDOFF.txt, test 6).
      */
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || !(event.player instanceof EntityPlayerMP)) return;
         EntityPlayerMP player = (EntityPlayerMP) event.player;
-        if (player.connection == null || !isNearDeck(player.world, player.getEntityBoundingBox())) return;
+        if (player.connection == null || !RiderSyncServer.recentlySupported(player.world, player)) return;
         Field f = floatingField();
         if (f == null) return;
         try {
@@ -102,23 +148,6 @@ public class DeckEvents {
         return floatingTickCount;
     }
 
-    /**
-     * Generous on purpose: the server's view of a player lags the deck by the player's ping, so
-     * this only asks "is a deck close by", not "is the player exactly on it".
-     */
-    static boolean isNearDeck(World world, AxisAlignedBB entityBox) {
-        List<EntityMovingPlatform> decks = DeckRegistry.get(world);
-        if (decks.isEmpty()) return false;
-        Box e = McBox.of(entityBox);
-        for (EntityMovingPlatform deck : decks) {
-            if (deck.isDead || !deck.hasPath()) continue;
-            Box b = deck.getGeometry().worldBounds(deck.getOrigin());
-            Box near = new Box(b.minX - 3, b.minY - 2, b.minZ - 3, b.maxX + 3, b.maxY + 4, b.maxZ + 3);
-            if (near.intersects(e)) return true;
-        }
-        return false;
-    }
-
     // ------------------------------------------------------------------ stopgap mob steering
 
     /**
@@ -141,9 +170,9 @@ public class DeckEvents {
         Box targetBox = McBox.of(target.getEntityBoundingBox());
         for (EntityMovingPlatform deck : decks) {
             if (deck.isDead || !deck.hasPath()) continue;
-            Vec3 o = deck.getOrigin();
-            if (!CarrySolver.isGrounded(deck.getGeometry(), o, mobBox)) continue;
-            Box b = deck.getGeometry().worldBounds(o);
+            Pose o = deck.getPose();
+            if (!PoseCarry.isGrounded(deck.getGeometry(), o, mobBox)) continue;
+            Box b = deck.worldBounds();
             Box onDeck = new Box(b.minX - 1, b.minY, b.minZ - 1, b.maxX + 1, b.maxY + 3, b.maxZ + 1);
             if (!onDeck.intersects(targetBox)) continue;
             mob.getMoveHelper().setMoveTo(target.posX, target.posY, target.posZ, 1.0D);
