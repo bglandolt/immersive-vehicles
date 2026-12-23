@@ -30,6 +30,16 @@ public final class SaveBudget {
         }
     }
 
+    /**
+     * How big a structure's blocks may be as sent to a player who comes in sight of it, uncompressed. The client
+     * refuses a spawn packet's data past 2 MB and drops the connection: this leaves room for the rest of it.
+     */
+    public static final int MAX_SPAWN_BYTES = 1536 * 1024;
+
+    public static boolean spawnFits(int bytes) {
+        return bytes <= MAX_SPAWN_BYTES;
+    }
+
     public static boolean fits(int deflatedBytes) {
         return deflatedBytes <= MAX_STRUCTURE_BYTES;
     }

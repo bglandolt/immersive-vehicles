@@ -605,7 +605,9 @@ public final class BlockStructure {
             for (Map.Entry<Integer, NBTTagCompound> e : tiles.entrySet()) {
                 NBTTagCompound t = new NBTTagCompound();
                 t.setInteger("Index", e.getKey());
-                t.setTag("Data", e.getValue());
+                // A copy: the chunk's save is written to disk later, off the main thread, while a chest aboard
+                // (StructureChest) keeps writing into the live data.
+                t.setTag("Data", e.getValue().copy());
                 list.appendTag(t);
             }
             tag.setTag("Tiles", list);
@@ -622,6 +624,17 @@ public final class BlockStructure {
             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
             CompressedStreamTools.write(writeNBT(true), new java.io.DataOutputStream(bytes));
             return SaveBudget.deflatedSize(bytes.toByteArray());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e); // a byte array can't fail
+        }
+    }
+
+    /** Size of the blocks as sent to players when it comes into view (no chest contents), uncompressed. */
+    public int spawnBytes() {
+        try {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            CompressedStreamTools.write(writeNBT(false), new java.io.DataOutputStream(bytes));
+            return bytes.size();
         } catch (java.io.IOException e) {
             throw new IllegalStateException(e); // a byte array can't fail
         }
