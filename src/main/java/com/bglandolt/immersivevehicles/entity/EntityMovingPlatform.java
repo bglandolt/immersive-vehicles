@@ -73,6 +73,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Wrecked by a hard crash (stage 7b): can't be steered any more. Saved. */
     private static final DataParameter<Boolean> WRECKED =
             EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.BOOLEAN);
+    /** The server's verdict on whether it flies: its liftBlocks and liftShare decide, not each client's config. */
+    private static final DataParameter<Boolean> AIRSHIP =
+            EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.BOOLEAN);
 
     /** How often (ticks) the server re-sends its path tick. */
     private static final int SYNC_INTERVAL = 20;
@@ -245,9 +248,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     public boolean isAirship() {
         if (helm == null) return false;
+        if (world != null && world.isRemote) return dataManager.get(AIRSHIP); // drawn as the server flies it
         if (airship == null || airshipOf != structure) {
             airshipOf = structure;
             airship = countLift(structure) >= Math.max(1, IVConfig.liftShare * structure.blockCount());
+            dataManager.set(AIRSHIP, airship);
         }
         return airship;
     }
@@ -554,6 +559,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         dataManager.register(SYNC_TICK, 0);
         dataManager.register(HELMSMAN, -1);
         dataManager.register(WRECKED, false);
+        dataManager.register(AIRSHIP, false);
     }
 
     /** Structures don't change dimension (a lost copy in a dimension the ledger isn't watching). */
