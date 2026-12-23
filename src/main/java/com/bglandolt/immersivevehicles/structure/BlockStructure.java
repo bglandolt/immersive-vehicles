@@ -629,12 +629,25 @@ public final class BlockStructure {
         }
     }
 
-    /** Size of the blocks as sent to players when it comes into view (no chest contents), uncompressed. */
+    /**
+     * Size of the blocks as sent to players when it comes into view (no chest contents), as the client tallies it: the
+     * client reads the spawn data through an NBTSizeTracker, which charges each tag more than it takes on the wire (a
+     * palette entry, a small compound with a name, costs about five times its bytes). Read back here through the same
+     * tally, so a big palette can't slip past {@link SaveBudget#MAX_SPAWN_BYTES}.
+     */
     public int spawnBytes() {
         try {
             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
             CompressedStreamTools.write(writeNBT(false), new java.io.DataOutputStream(bytes));
-            return bytes.size();
+            long[] tally = new long[1];
+            net.minecraft.nbt.NBTSizeTracker counter = new net.minecraft.nbt.NBTSizeTracker(Long.MAX_VALUE) {
+                @Override
+                public void read(long bits) {
+                    tally[0] += bits / 8L; // as the tracker counts: bits to bytes, per tag
+                }
+            };
+            CompressedStreamTools.read(new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray())), counter);
+            return (int) Math.min(Integer.MAX_VALUE, tally[0]);
         } catch (java.io.IOException e) {
             throw new IllegalStateException(e); // a byte array can't fail
         }

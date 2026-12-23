@@ -31,8 +31,9 @@ public final class SaveBudget {
     }
 
     /**
-     * How big a structure's blocks may be as sent to a player who comes in sight of it, uncompressed. The client
-     * refuses a spawn packet's data past 2 MB and drops the connection: this leaves room for the rest of it.
+     * How big a structure's blocks may be as sent to a player who comes in sight of it, as the client's NBT size tally
+     * counts them (BlockStructure.spawnBytes). The client refuses a spawn packet's data past 2 MB of that tally and drops
+     * the connection: this leaves room for the rest of it.
      */
     public static final int MAX_SPAWN_BYTES = 1536 * 1024;
 
