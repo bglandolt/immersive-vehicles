@@ -53,14 +53,20 @@ public final class StructureChest implements IInventory {
     private void rollLoot() {
         if (!data.hasKey("LootTable", 8) || !(deck.world instanceof net.minecraft.world.WorldServer)) return;
         try {
-            net.minecraft.tileentity.TileEntityChest rolled = new net.minecraft.tileentity.TileEntityChest();
-            rolled.setWorld(deck.world);
-            rolled.readFromNBT(data.copy());
-            rolled.getStackInSlot(0); // a loot chest fills itself on its first read, as when a player opens it
-            NBTTagCompound out = rolled.writeToNBT(new NBTTagCompound());
+            // Straight from the table, as vanilla's fillWithLoot does, but into a plain inventory: a chest at the
+            // captured position would reach back to where the chest stood before it sailed away.
+            net.minecraft.world.WorldServer world = (net.minecraft.world.WorldServer) deck.world;
+            net.minecraft.world.storage.loot.LootTable table = world.getLootTableManager()
+                    .getLootTableFromLocation(new net.minecraft.util.ResourceLocation(data.getString("LootTable")));
+            long seed = data.getLong("LootTableSeed");
+            java.util.Random rand = seed == 0L ? new java.util.Random() : new java.util.Random(seed);
+            net.minecraft.inventory.InventoryBasic rolled = new net.minecraft.inventory.InventoryBasic("", false, SIZE);
+            table.fillInventory(rolled, rand, new net.minecraft.world.storage.loot.LootContext.Builder(world).build());
+            NonNullList<ItemStack> out = NonNullList.withSize(SIZE, ItemStack.EMPTY);
+            for (int i = 0; i < SIZE; i++) out.set(i, rolled.getStackInSlot(i));
             data.removeTag("LootTable");
             data.removeTag("LootTableSeed");
-            data.setTag("Items", out.getTagList("Items", 10));
+            ItemStackHelper.saveAllItems(data, out, true);
             deck.markContentsChanged();
         } catch (RuntimeException ex) {
             // A table that won't roll leaves the chest as it was: empty aboard, its table kept for when it is put back.
