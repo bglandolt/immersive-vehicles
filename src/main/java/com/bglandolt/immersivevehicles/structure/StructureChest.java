@@ -41,7 +41,31 @@ public final class StructureChest implements IInventory {
         this.z = z;
         this.data = data;
         this.name = data.hasKey("CustomName", 8) ? data.getString("CustomName") : "container.chest";
+        rollLoot();
         ItemStackHelper.loadAllItems(data, items);
+    }
+
+    /**
+     * A chest taken aboard before anyone opened it (a village's or a dungeon's) still holds only its loot table: rolled
+     * now, on its first opening, as vanilla rolls it. Otherwise it would show empty aboard, and once put back as a block
+     * vanilla would roll the table over whatever players had stored in it.
+     */
+    private void rollLoot() {
+        if (!data.hasKey("LootTable", 8) || !(deck.world instanceof net.minecraft.world.WorldServer)) return;
+        try {
+            net.minecraft.tileentity.TileEntityChest rolled = new net.minecraft.tileentity.TileEntityChest();
+            rolled.setWorld(deck.world);
+            rolled.readFromNBT(data.copy());
+            rolled.getStackInSlot(0); // a loot chest fills itself on its first read, as when a player opens it
+            NBTTagCompound out = rolled.writeToNBT(new NBTTagCompound());
+            data.removeTag("LootTable");
+            data.removeTag("LootTableSeed");
+            data.setTag("Items", out.getTagList("Items", 10));
+            deck.markContentsChanged();
+        } catch (RuntimeException ex) {
+            // A table that won't roll leaves the chest as it was: empty aboard, its table kept for when it is put back.
+            com.bglandolt.immersivevehicles.ImmersiveVehicles.LOG.error("A chest aboard couldn't roll its loot table", ex);
+        }
     }
 
     /** Writes the items into the structure's saved data, and marks it for its next backup. */
