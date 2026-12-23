@@ -55,7 +55,7 @@ public final class DeckSway {
         EntityLivingBase e = (EntityLivingBase) event.getEntity();
         float pt = (float) event.getRenderPartialTicks();
         for (EntityMovingPlatform deck : DeckRegistry.get(e.world)) {
-            if (deck.isDead || !deck.isRocking()) continue;
+            if (deck.isDead || !deck.isSwaying()) continue;
             if (!deck.getEntityBoundingBox().grow(1, CarrySolver.AIR_CARRY_HEIGHT, 1).intersects(e.getEntityBoundingBox())) continue;
             if (!PoseCarry.isOnOrAbove(deck.getGeometry(), deck.getPose(), McBox.of(e.getEntityBoundingBox()), 0.6)) continue;
             Waves.Sway sway = deck.sway(pt);
@@ -69,7 +69,7 @@ public final class DeckSway {
 
     private static double liftOf(EntityLivingBase e, float partialTicks) {
         for (EntityMovingPlatform deck : DeckRegistry.get(e.world)) {
-            if (deck.isDead || !deck.isRocking()) continue;
+            if (deck.isDead || !deck.isSwaying()) continue;
             if (!deck.getEntityBoundingBox().grow(1, CarrySolver.AIR_CARRY_HEIGHT, 1).intersects(e.getEntityBoundingBox())) continue;
             Pose pose = deck.getPose();
             if (!PoseCarry.isOnOrAbove(deck.getGeometry(), pose, McBox.of(e.getEntityBoundingBox()), 0.6)) continue;

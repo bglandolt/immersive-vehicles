@@ -73,6 +73,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     /** Wrecked by a hard crash (stage 7b): can't be steered any more. Saved. */
     private static final DataParameter<Boolean> WRECKED =
             EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.BOOLEAN);
+    /** The server's verdict on whether it flies: its liftBlocks and liftShare decide, not each client's config. */
+    private static final DataParameter<Boolean> AIRSHIP =
+            EntityDataManager.createKey(EntityMovingPlatform.class, DataSerializers.BOOLEAN);
 
     /** How often (ticks) the server re-sends its path tick. */
     private static final int SYNC_INTERVAL = 20;
@@ -189,6 +192,13 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     /** Water under the hull, checked every {@link #AFLOAT_INTERVAL} ticks on both sides. */
     private boolean afloat;
+    /** An airship resting on solid ground under its hull (checked with afloat): it doesn't sway there. */
+    private boolean grounded;
+    /** How much of its sway shows, 0-1, last tick and now: eased in and out, so a landing or lift-off doesn't jump. */
+    private float swayWeight, prevSwayWeight;
+    /** Ticks for the sway to ease fully in or out. */
+    private static final int SWAY_EASE_TICKS = 20;
+    private boolean swayWeighed;
     private long afloatCheckedAt = Long.MIN_VALUE / 2;
     /** How often (ticks) a steered structure looks for water under its hull. */
     private static final int AFLOAT_INTERVAL = 10;
@@ -203,9 +213,27 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     public boolean isAfloat() { return afloat; }
 
-    /** Sways as it is drawn: a boat afloat, or an airship (stage 7). Not a wreck. */
+    /** Sways as it is drawn: a boat afloat, or an airship (stage 7) off the ground. Not a wreck. */
     public boolean isRocking() {
-        return helm != null && !isWrecked() && (afloat || isAirship());
+        return helm != null && !isWrecked() && (afloat || (isAirship() && !grounded));
+    }
+
+    /** Any sway showing now, while it eases in or out too: what drawing and the riders' view go by. */
+    public boolean isSwaying() {
+        return helm != null && (swayWeight > 0 || prevSwayWeight > 0);
+    }
+
+    private void updateSwayWeight() {
+        float target = isRocking() ? 1.0F : 0.0F;
+        if (!swayWeighed) {
+            // Its first tick here (spawned, or come into view): as it is, with no easing in.
+            swayWeighed = true;
+            swayWeight = prevSwayWeight = target;
+            return;
+        }
+        prevSwayWeight = swayWeight;
+        float step = 1.0F / SWAY_EASE_TICKS;
+        swayWeight = swayWeight < target ? Math.min(target, swayWeight + step) : Math.max(target, swayWeight - step);
     }
 
     /** Whether it has enough lift blocks to fly, worked out once per set of blocks. */
@@ -220,9 +248,11 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
      */
     public boolean isAirship() {
         if (helm == null) return false;
+        if (world != null && world.isRemote) return dataManager.get(AIRSHIP); // drawn as the server flies it
         if (airship == null || airshipOf != structure) {
             airshipOf = structure;
             airship = countLift(structure) >= Math.max(1, IVConfig.liftShare * structure.blockCount());
+            dataManager.set(AIRSHIP, airship);
         }
         return airship;
     }
@@ -247,7 +277,8 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (keelPoints == null) keelPoints = keelPoints(geometry);
         Pose pose = getPose();
         net.minecraft.util.math.BlockPos.MutableBlockPos p = new net.minecraft.util.math.BlockPos.MutableBlockPos();
-        boolean found = false;
+        boolean found = false, ground = false;
+        boolean air = isAirship();
         for (Vec3 l : keelPoints) {
             Vec3 w = pose.world(l);
             int bx = MathHelper.floor(w.x), by = MathHelper.floor(w.y), bz = MathHelper.floor(w.z);
@@ -257,8 +288,13 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
                 found = world.getBlockState(p).getMaterial() == net.minecraft.block.material.Material.WATER;
             }
             if (found) break;
+            if (air && !ground) {
+                // The block right under the hull's bottom row: an airship set down on it rests there.
+                ground = world.getBlockState(p.setPos(bx, by - 1, bz)).getMaterial().blocksMovement();
+            }
         }
         afloat = found;
+        grounded = ground;
     }
 
     /** Up to 16 points spread over the bottom layer of the hull, just inside it. */
@@ -281,12 +317,13 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
 
     /** How the structure sways now, for drawing it and whoever stands on it. Client. */
     public com.bglandolt.immersivevehicles.core.Waves.Sway sway(float partialTicks) {
-        if (!isRocking()) return com.bglandolt.immersivevehicles.core.Waves.NONE;
+        if (!isSwaying()) return com.bglandolt.immersivevehicles.core.Waves.NONE;
         Vec3 c = getPose().world(getPivot());
         double weather = world.getRainStrength(partialTicks) + world.getThunderStrength(partialTicks);
+        double weight = prevSwayWeight + (swayWeight - prevSwayWeight) * partialTicks;
         return com.bglandolt.immersivevehicles.core.Waves.scaled(
                 com.bglandolt.immersivevehicles.core.Waves.at(world.getTotalWorldTime() + partialTicks, c.x, c.z, weather, isAirship()),
-                IVConfig.swayScale);
+                IVConfig.swayScale * weight);
     }
 
     /** Bounds in the world now, around the turned hull. */
@@ -463,7 +500,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
             verified = true;
         }
         ticksExisted++;
-        if (helm != null) updateAfloat();
+        if (helm != null) {
+            updateAfloat();
+            updateSwayWeight();
+        }
         prevYaw = yaw; // drawing turns from here to wherever this tick's step leaves it
         updatedThisTick = true;
         ticksSinceWorldUpdate = 0;
@@ -519,6 +559,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         dataManager.register(SYNC_TICK, 0);
         dataManager.register(HELMSMAN, -1);
         dataManager.register(WRECKED, false);
+        dataManager.register(AIRSHIP, false);
     }
 
     /** Structures don't change dimension (a lost copy in a dimension the ledger isn't watching). */

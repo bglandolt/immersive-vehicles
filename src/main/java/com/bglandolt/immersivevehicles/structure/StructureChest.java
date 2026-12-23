@@ -41,7 +41,37 @@ public final class StructureChest implements IInventory {
         this.z = z;
         this.data = data;
         this.name = data.hasKey("CustomName", 8) ? data.getString("CustomName") : "container.chest";
+        rollLoot();
         ItemStackHelper.loadAllItems(data, items);
+    }
+
+    /**
+     * A chest taken aboard before anyone opened it (a village's or a dungeon's) still holds only its loot table: rolled
+     * now, on its first opening, as vanilla rolls it. Otherwise it would show empty aboard, and once put back as a block
+     * vanilla would roll the table over whatever players had stored in it.
+     */
+    private void rollLoot() {
+        if (!data.hasKey("LootTable", 8) || !(deck.world instanceof net.minecraft.world.WorldServer)) return;
+        try {
+            // Straight from the table, as vanilla's fillWithLoot does, but into a plain inventory: a chest at the
+            // captured position would reach back to where the chest stood before it sailed away.
+            net.minecraft.world.WorldServer world = (net.minecraft.world.WorldServer) deck.world;
+            net.minecraft.world.storage.loot.LootTable table = world.getLootTableManager()
+                    .getLootTableFromLocation(new net.minecraft.util.ResourceLocation(data.getString("LootTable")));
+            long seed = data.getLong("LootTableSeed");
+            java.util.Random rand = seed == 0L ? new java.util.Random() : new java.util.Random(seed);
+            net.minecraft.inventory.InventoryBasic rolled = new net.minecraft.inventory.InventoryBasic("", false, SIZE);
+            table.fillInventory(rolled, rand, new net.minecraft.world.storage.loot.LootContext.Builder(world).build());
+            NonNullList<ItemStack> out = NonNullList.withSize(SIZE, ItemStack.EMPTY);
+            for (int i = 0; i < SIZE; i++) out.set(i, rolled.getStackInSlot(i));
+            data.removeTag("LootTable");
+            data.removeTag("LootTableSeed");
+            ItemStackHelper.saveAllItems(data, out, true);
+            deck.markContentsChanged();
+        } catch (RuntimeException ex) {
+            // A table that won't roll leaves the chest as it was: empty aboard, its table kept for when it is put back.
+            com.bglandolt.immersivevehicles.ImmersiveVehicles.LOG.error("A chest aboard couldn't roll its loot table", ex);
+        }
     }
 
     /** Writes the items into the structure's saved data, and marks it for its next backup. */

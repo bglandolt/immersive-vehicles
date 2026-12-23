@@ -44,4 +44,14 @@ public class SaveBudgetTest {
         int regionMax = 255 * 4096 - 5; // sectors per chunk, less the length and type header
         assertTrue(2 * SaveBudget.MAX_STRUCTURE_BYTES < regionMax - 64 * 1024); // room left for the chunk's own data
     }
+
+    @Test
+    public void spawnLimitKeepsBigPlainShipsUnderTheClientsTwoMegabytes() {
+        int clientLimit = 2 * 1024 * 1024; // NBTSizeTracker in ByteBufUtils.readTag
+        assertTrue(SaveBudget.MAX_SPAWN_BYTES < clientLimit - 256 * 1024); // room for the palette and the rest
+        assertTrue(SaveBudget.spawnFits(32 * 32 * 32)); // the default biggest ship, one byte a cell
+        assertFalse(SaveBudget.spawnFits(128 * 128 * 128)); // maxStructureSize at its top: once refused only by the client
+        // Compresses to almost nothing, so the save budget alone let it through.
+        assertTrue(SaveBudget.fits(SaveBudget.deflatedSize(new byte[128 * 128 * 128])));
+    }
 }

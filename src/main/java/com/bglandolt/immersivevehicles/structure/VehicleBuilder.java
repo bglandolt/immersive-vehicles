@@ -94,16 +94,6 @@ public final class VehicleBuilder {
                 break;
         }
         if (found.cells.size() < 2) throw new Refused("There is no ship built around this wheel.");
-        if (IVConfig.askProtectionMods) {
-            for (long c : found.cells) {
-                BlockPos p = new BlockPos(FloodFill.unpackX(c), FloodFill.unpackY(c), FloodFill.unpackZ(c));
-                BlockEvent.BreakEvent ev = new BlockEvent.BreakEvent(world, p, world.getBlockState(p), player);
-                if (MinecraftForge.EVENT_BUS.post(ev)) {
-                    throw new Refused(String.format("You may not take the block at %d %d %d (a protected area?).",
-                            p.getX(), p.getY(), p.getZ()));
-                }
-            }
-        }
         BlockPos a = new BlockPos(found.minX, found.minY, found.minZ), b = new BlockPos(found.maxX, found.maxY, found.maxZ);
         BlockPos[] originOut = new BlockPos[1];
         BlockStructure.CaptureReport report = new BlockStructure.CaptureReport();
@@ -117,6 +107,18 @@ public final class VehicleBuilder {
         DeckGeometry geometry = structure.buildGeometry(world);
         if (geometry == null) throw new Refused("Nothing solid in this ship to stand on.");
         checkSaveSize(structure, "This ship");
+        // Asked last, once every other check has passed: other mods act on a break event as it is posted (ToroQuest
+        // counts it as vandalism in a village), so a ship refused for another reason mustn't have posted any.
+        if (IVConfig.askProtectionMods) {
+            for (long c : found.cells) {
+                BlockPos p = new BlockPos(FloodFill.unpackX(c), FloodFill.unpackY(c), FloodFill.unpackZ(c));
+                BlockEvent.BreakEvent ev = new BlockEvent.BreakEvent(world, p, world.getBlockState(p), player);
+                if (MinecraftForge.EVENT_BUS.post(ev)) {
+                    throw new Refused(String.format("You may not take the block at %d %d %d (a protected area?).",
+                            p.getX(), p.getY(), p.getZ()));
+                }
+            }
+        }
         BlockPos origin = originOut[0];
         Vec3 start = new Vec3(origin.getX(), origin.getY(), origin.getZ());
         PingPongPath still = new PingPongPath(start, new Vec3(1, 0, 0), 0, 0.1, 20, 0);
@@ -138,6 +140,12 @@ public final class VehicleBuilder {
             throw new Refused(String.format("%s holds too much to save as one moving structure (%d KB of blocks "
                     + "and chest contents, at most %d KB). Use a smaller area or fewer full chests; nothing was changed.",
                     what, bytes / 1024, SaveBudget.MAX_STRUCTURE_BYTES / 1024));
+        }
+        int sent = s.spawnBytes();
+        if (!SaveBudget.spawnFits(sent)) {
+            // Its save may fit compressed while its blocks, sent whole, would get every player who sees it kicked.
+            throw new Refused(String.format("%s is too big to send to players (%d KB of blocks, at most %d KB). Use a "
+                    + "smaller area; nothing was changed.", what, sent / 1024, SaveBudget.MAX_SPAWN_BYTES / 1024));
         }
     }
 

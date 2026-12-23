@@ -29,8 +29,9 @@ classes finds no client-only Minecraft call outside the `client` package, so a d
 
 1. **Building a ship in survival.** Before, only `/ivdeck` (operators) made a vehicle. Now: build a ship with a
    captain's wheel on it, sneak and right-click the wheel with an empty hand. Every block joined to the wheel face
-   to face becomes the ship; the ground, plants, ice and liquids around it are left out (`assembleSkipBlocks`). A ship
-   touching a building or a tree is refused, not taken with it (`maxAssembleBlocks` 4096, `maxStructureSize` 32).
+   to face becomes the ship; the ground, plants, leaves, ice and liquids around it are left out (`assembleSkipBlocks`).
+   Anything else touching it comes along: a small jetty or a tree trunk is taken with the ship, and a ship joined to a
+   building is refused only once the whole passes `maxAssembleBlocks` (4096) or `maxStructureSize` (32 a side).
    Sneak and right-click the wheel of a stopped ship to put it back as blocks (off a quarter turn it turns square
    first). Both go through the same ledger steps as the commands, and protection mods are asked first by posting a
    Break or Place event for each block (`askProtectionMods`): refused anywhere, nothing changes.
@@ -71,8 +72,7 @@ Most important first.
    signs, banners and skulls are invisible while moving, and furnaces, hoppers and the like don't open aboard. Only
    chests and ender chests open.
 5. **Lighting aboard is full daylight**, scaled by day and night; torches don't light it and caves don't darken it.
-6. **The wheel doesn't spin.** Its model is one piece; spinning needs the wheel split from its post (art-adjacent, so
-   left for you to decide).
+6. **The wheel spins as the ship turns** (since #12, `wheelSpin`): its rim is drawn apart from its post.
 7. **No forced chunk loading.** A ship stops at the edge of loaded chunks and waits. With a player aboard the
    player's own chunks keep it moving; an empty drifting boat just stops at the edge. Chosen to keep TPS flat.
 8. **Anyone can dock anyone's ship.** No ownership. Fine for a test; a server would want a claim.
@@ -153,3 +153,6 @@ step into a hull (the rider check then moves you out) or can't land on an airshi
 | Spawns inside hulls | refused | `noSpawnsInsideStructures` |
 | Crash blame | the pilot | (code) |
 | Wheel answers | on the action bar, no chat | (code) |
+| Sway | the gentle default; an airship resting on the ground doesn't sway (23 Dec) | `swayScale` |
+| Wheel spin | 6 degrees of wheel for each degree the ship turns | `wheelSpin` |
+| Airship crashes | on, at `crashSpeed` | `crashes` |

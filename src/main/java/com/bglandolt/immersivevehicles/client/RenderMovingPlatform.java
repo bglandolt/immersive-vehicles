@@ -58,7 +58,11 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
     private static final class Lists {
         final BlockStructure structure;
         final int base; // base = solid+cutout, base + 1 = translucent, base + 2 + i = wheel i
-        /** Chests and ender chests: {x, y, z, turn in degrees, kind (0 chest, 1 trapped, 2 ender)}. Drawn by their own renderer. */
+        /**
+         * Chests and ender chests: {x, y, z, turn in degrees, kind (0 chest, 1 trapped, 2 ender), facing index, pair}. Pair is
+         * 0 for a single chest, 1 or 2 for the first half of a double chest whose other half is at +x or +z (drawn whole from
+         * here, as vanilla draws it). The other half isn't listed.
+         */
         final List<int[]> chests = new ArrayList<>();
         /** Captain's wheels: cell x, y, z; each in a list of its own so it can spin. */
         final java.util.List<int[]> wheels;
@@ -109,7 +113,7 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         // Stages 6 and 7: a boat afloat or an airship sways (drawn only; its floor stays level for
         // walking). Roll about the deck's z axis, then pitch about its x, then heave, about the
         // middle of the hull's bottom: the same turns DeckSway lifts riders by.
-        if (deck.isRocking()) {
+        if (deck.isSwaying()) {
             com.bglandolt.immersivevehicles.core.Waves.Sway sway = deck.sway(partialTicks);
             com.bglandolt.immersivevehicles.core.Vec3 c = deck.swayCentre();
             GlStateManager.translate(c.x, c.y + sway.heave, c.z);
@@ -154,6 +158,10 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         RenderHelper.enableStandardItemLighting();
         GlStateManager.enableLighting();
         for (int[] c : lists.chests) {
+            if (c[6] != 0) {
+                drawDoubleChest(c);
+                continue;
+            }
             TileEntity te = c[4] == 2 ? ender : c[4] == 1 ? trapped : chest;
             GlStateManager.pushMatrix();
             GlStateManager.translate(c[0] + 0.5, c[1], c[2] + 0.5);
@@ -170,12 +178,46 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
         RenderHelper.disableStandardItemLighting();
     }
 
-    /** Degrees vanilla's chest renderers turn a chest facing this way (south is 0). */
+    private static final ResourceLocation DOUBLE = new ResourceLocation("textures/entity/chest/normal_double.png");
+    private static final ResourceLocation TRAPPED_DOUBLE = new ResourceLocation("textures/entity/chest/trapped_double.png");
+    @Nullable private static net.minecraft.client.model.ModelLargeChest largeChest;
+
+    /**
+     * A double chest, closed, drawn from its first half with vanilla's own large chest model and the same steps as
+     * vanilla's chest renderer (TileEntityChestRenderer), which a stand-in with no world can't take: it never finds its
+     * other half, and each half would draw as a single chest.
+     */
+    private static void drawDoubleChest(int[] c) {
+        if (largeChest == null) largeChest = new net.minecraft.client.model.ModelLargeChest();
+        Minecraft.getMinecraft().getTextureManager().bindTexture(c[4] == 1 ? TRAPPED_DOUBLE : DOUBLE);
+        GlStateManager.pushMatrix();
+        GlStateManager.enableRescaleNormal();
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        GlStateManager.translate(c[0], c[1] + 1.0F, c[2] + 1.0F);
+        GlStateManager.scale(1.0F, -1.0F, -1.0F);
+        GlStateManager.translate(0.5F, 0.5F, 0.5F);
+        int facing = c[5];
+        int turn = facing == 2 ? 180 : facing == 4 ? 90 : facing == 5 ? -90 : 0;
+        if (facing == 2 && c[6] == 1) GlStateManager.translate(1.0F, 0.0F, 0.0F);
+        if (facing == 5 && c[6] == 2) GlStateManager.translate(0.0F, 0.0F, -1.0F);
+        GlStateManager.rotate(turn, 0.0F, 1.0F, 0.0F);
+        GlStateManager.translate(-0.5F, -0.5F, -0.5F);
+        largeChest.chestLid.rotateAngleX = 0.0F;
+        largeChest.renderAll();
+        GlStateManager.disableRescaleNormal();
+        GlStateManager.popMatrix();
+    }
+
+    /**
+     * Degrees to turn the stand-in (which faces south) so it faces this way, in the ship's own frame: GL turns +z (south)
+     * towards +x (east) for +90. Vanilla's chest renderer uses the opposite signs for west and east, but it turns inside
+     * its flipped frame (scale 1, -1, -1), where a turn about y runs the other way.
+     */
     private static int chestTurn(EnumFacing f) {
         switch (f) {
             case NORTH: return 180;
-            case WEST: return 90;
-            case EAST: return -90;
+            case WEST: return -90;
+            case EAST: return 90;
             default: return 0;
         }
     }
@@ -280,16 +322,27 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
                     IBlockState state = s.getState(bx, by, bz);
                     try {
                         if (state.getBlock() instanceof BlockChest) {
-                            lists.chests.add(new int[]{bx, by, bz, chestTurn(state.getValue(BlockChest.FACING)),
-                                    state.getBlock() == Blocks.TRAPPED_CHEST ? 1 : 0});
+                            // Vanilla's pairing: a chest joins a chest of the same kind beside it; the half with no
+                            // partner at -x or -z draws the pair, the other draws nothing.
+                            net.minecraft.block.Block b = state.getBlock();
+                            if (sameAt(s, bx - 1, by, bz, b) || sameAt(s, bx, by, bz - 1, b)) continue;
+                            int pair = sameAt(s, bx + 1, by, bz, b) ? 1 : sameAt(s, bx, by, bz + 1, b) ? 2 : 0;
+                            EnumFacing f = state.getValue(BlockChest.FACING);
+                            lists.chests.add(new int[]{bx, by, bz, chestTurn(f), b == Blocks.TRAPPED_CHEST ? 1 : 0, f.getIndex(), pair});
                         } else if (state.getBlock() instanceof BlockEnderChest) {
-                            lists.chests.add(new int[]{bx, by, bz, chestTurn(state.getValue(BlockEnderChest.FACING)), 2});
+                            EnumFacing f = state.getValue(BlockEnderChest.FACING);
+                            lists.chests.add(new int[]{bx, by, bz, chestTurn(f), 2, f.getIndex(), 0});
                         }
                     } catch (IllegalArgumentException ignored) {
                         // a modded chest without vanilla's facing: left undrawn, as before
                     }
                 }
         return lists;
+    }
+
+    private static boolean sameAt(BlockStructure s, int x, int y, int z, net.minecraft.block.Block b) {
+        if (x < 0 || y < 0 || z < 0 || x >= s.sizeX() || y >= s.sizeY() || z >= s.sizeZ()) return false;
+        return s.getState(x, y, z).getBlock() == b;
     }
 
     /** Frees the display lists of decks that are gone. Called from the client tick now and then. */

@@ -81,7 +81,8 @@ public final class HelmClient {
         IBlockState state = deck.getStructure().getState(hit.x, hit.y, hit.z);
         if (state.getBlock() == ModBlocks.CAPTAINS_WHEEL && deck.isSteered() && !deck.isWrecked()) {
             if (mc.player.isSneaking()) {
-                if (!IVConfig.assembleFromWheel || !mc.player.getHeldItemMainhand().isEmpty()) return false;
+                // The server's assembleFromWheel decides (it refuses when off): the client's own config may differ.
+                if (!mc.player.getHeldItemMainhand().isEmpty()) return false;
                 IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.PLACE, deck.getEntityId(), hit.x, hit.y, hit.z));
             } else if (deck.getHelmsmanId() == mc.player.getEntityId()) {
                 IVNetwork.CHANNEL.sendToServer(MessageHelm.release(deck.getEntityId()));
@@ -92,13 +93,14 @@ public final class HelmClient {
             return true;
         }
         if (state.getBlock() == ModBlocks.CAPTAINS_WHEEL && deck.isWrecked() && mc.player.isSneaking()
-                && IVConfig.assembleFromWheel && mc.player.getHeldItemMainhand().isEmpty()) {
+                && mc.player.getHeldItemMainhand().isEmpty()) {
             // A wreck's wheel steers nothing, but the wreck can still be put back as blocks.
             IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.PLACE, deck.getEntityId(), hit.x, hit.y, hit.z));
             mc.player.swingArm(EnumHand.MAIN_HAND);
             return true;
         }
-        if (IVConfig.chestsAboard && !mc.player.isSneaking()
+        // The server's chestsAboard decides (it refuses when off), as above.
+        if (!mc.player.isSneaking()
                 && (state.getBlock() instanceof BlockChest || state.getBlock() instanceof BlockEnderChest)) {
             IVNetwork.CHANNEL.sendToServer(MessageHelm.at(MessageHelm.OPEN, deck.getEntityId(), hit.x, hit.y, hit.z));
             return true;
