@@ -258,8 +258,16 @@ public final class VehicleBuilder {
         return new Placed(at, 0, s.blockCount());
     }
 
-    /** Tells a player the outcome on the action bar (wheel use), not in chat. */
-    public static void tell(EntityPlayer player, String message) {
-        player.sendStatusMessage(new net.minecraft.util.text.TextComponentString(message), true);
+    /**
+     * Answers a wheel use with a sound only that player hears, never with text (the owner's rule: no status lines for
+     * what the game can show). A click when it worked, a low note when it was refused; the reason goes to the log.
+     */
+    public static void tell(EntityPlayer player, boolean worked, String reason) {
+        if (!worked) com.bglandolt.immersivevehicles.ImmersiveVehicles.LOG.debug("Wheel use refused for {}: {}", player.getName(), reason);
+        if (!(player instanceof net.minecraft.entity.player.EntityPlayerMP)) return;
+        net.minecraft.util.SoundEvent sound = worked ? net.minecraft.init.SoundEvents.BLOCK_WOOD_BUTTON_CLICK_ON
+                : net.minecraft.init.SoundEvents.BLOCK_NOTE_BASS;
+        ((net.minecraft.entity.player.EntityPlayerMP) player).connection.sendPacket(new net.minecraft.network.play.server.SPacketSoundEffect(
+                sound, net.minecraft.util.SoundCategory.PLAYERS, player.posX, player.posY, player.posZ, 0.6F, worked ? 1.0F : 0.7F));
     }
 }

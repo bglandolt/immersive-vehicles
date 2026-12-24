@@ -78,7 +78,7 @@ public class BlockCaptainsWheel extends BlockHorizontal {
         return true;
     }
 
-    /** Server: checks the request, then builds the ship and tells the player how it went. */
+    /** Server: checks the request, then builds the ship and answers the player with a sound. */
     public static void assemble(EntityPlayerMP player, BlockPos pos) {
         if (!IVConfig.assembleFromWheel || player.isSpectator() || !player.isSneaking()) return;
         if (!player.getHeldItemMainhand().isEmpty()) return;
@@ -87,9 +87,9 @@ public class BlockCaptainsWheel extends BlockHorizontal {
         if (immersivelibrary.api.CrowdControl.isHeld(player)) return;
         try {
             int n = VehicleBuilder.assembleFromWheel(player, pos);
-            VehicleBuilder.tell(player, "The ship (" + n + " blocks) is ready: right-click the wheel to steer it.");
+            VehicleBuilder.tell(player, true, n + " blocks");
         } catch (VehicleBuilder.Refused r) {
-            VehicleBuilder.tell(player, r.getMessage());
+            VehicleBuilder.tell(player, false, r.getMessage());
         }
     }
 

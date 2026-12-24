@@ -960,7 +960,7 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         if (current >= 0 && current != player.getEntityId()) {
             Entity other = world.getEntityByID(current);
             if (other != null && !other.isDead) {
-                com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, "Someone is at the wheel.");
+                com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, false, "someone is at the wheel");
                 return;
             }
         }
@@ -968,11 +968,10 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
         try {
             com.bglandolt.immersivevehicles.structure.VehicleBuilder.Placed done =
                     com.bglandolt.immersivevehicles.structure.VehicleBuilder.place(this, player);
-            com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, done.at == null
-                    ? String.format("Turning square (%.0f degrees); do it again once it stops.", done.turning)
-                    : "Put back as blocks.");
+            com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, true, done.at == null
+                    ? String.format("turning square (%.0f degrees)", done.turning) : "put back");
         } catch (com.bglandolt.immersivevehicles.structure.VehicleBuilder.Refused r) {
-            com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, r.getMessage());
+            com.bglandolt.immersivevehicles.structure.VehicleBuilder.tell(player, false, r.getMessage());
         }
     }
 
