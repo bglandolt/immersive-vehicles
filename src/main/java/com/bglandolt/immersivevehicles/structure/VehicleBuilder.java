@@ -260,10 +260,10 @@ public final class VehicleBuilder {
 
     /**
      * Answers a wheel use with a sound only that player hears, never with text (the owner's rule: no status lines for
-     * what the game can show). A click when it worked, a low note when it was refused; the reason goes to the log.
+     * what the game can show). A click when it worked, a low note when it was refused; the reason goes to the game log (latest.log).
      */
     public static void tell(EntityPlayer player, boolean worked, String reason) {
-        if (!worked) com.bglandolt.immersivevehicles.ImmersiveVehicles.LOG.debug("Wheel use refused for {}: {}", player.getName(), reason);
+        if (!worked) com.bglandolt.immersivevehicles.ImmersiveVehicles.LOG.info("Wheel use refused for {}: {}", player.getName(), reason);
         if (!(player instanceof net.minecraft.entity.player.EntityPlayerMP)) return;
         net.minecraft.util.SoundEvent sound = worked ? net.minecraft.init.SoundEvents.BLOCK_WOOD_BUTTON_CLICK_ON
                 : net.minecraft.init.SoundEvents.BLOCK_NOTE_BASS;
