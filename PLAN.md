@@ -1,6 +1,6 @@
 # Plan: from a walkable platform to a sailing .rcst ship
 
-Written Dec 17, 2026. Dec 22: every stage below is built and the whole mod compiles against Forge (143 headless tests pass); nothing has run in Minecraft yet. REVIEW.md has the state, risks and what is left; HANDOFF.txt section A is the in-game test.
+Written Dec 17, 2026. Dec 22: every stage below is built and the whole mod compiles against Forge (143 headless tests pass). Dec 26: first run in a real client and server. REVIEW.md has the state, risks and what is left; HANDOFF.txt section A is the in-game test.
 
 ## Main goal (from the user)
 

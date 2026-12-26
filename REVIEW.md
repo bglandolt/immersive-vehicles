@@ -10,7 +10,13 @@ PLAN.md (the stages), HANDOFF.txt (build and the one-sitting in-game test, secti
 `main` (d9797b4). `./gradlew build` passes with no source changes needed to the code PRs #1 to #10 wrote blind.
 **143 headless tests pass** (1 skipped: the real-.rcst-files test needs `RCST_SAMPLES`). A scan of the compiled
 classes finds no client-only Minecraft call outside the `client` package, so a dedicated server should load it.
-**Nothing has run in Minecraft yet.** That is the one thing left before the in-game test is worth doing, and it is yours.
+**First run in Minecraft: Dec 26, 2026.** An agent ran a real 1.12.2 server and client (no OptiFine) with all five mods.
+Seen working: building a boat and an airship from the wheel, steering with a sword in hand, sailing, turning square and
+putting back, chests aboard, guards and cows carried along, a crash and its wreck, a restart mid-voyage, and the server
+killed right after a build and right after a put-back (one ship each time, chest intact). Six faults were found and fixed:
+the ship vanishing under the helmsman, the wheel lost on a climb, torches blocking a put-back, a hole left in the water, a
+torch taking the click meant for the wheel, and a wrong strip of texture on the wheel. Not run: a second player, added
+lag, OptiFine, protection mods, and most of HANDOFF section A's steps 19 to 27. The owner's own test is still to come.
 
 | Stage | State | Proven here | Only in game |
 |---|---|---|---|
@@ -60,7 +66,7 @@ classes finds no client-only Minecraft call outside the `client` package, so a d
 
 Most important first.
 
-1. **Never run.** Every Minecraft-facing behaviour is unproven: the reflection on `floatingTickCount` and
+1. **Run once, by an agent** (section 1). Still unproven with two real players or real lag: the reflection on `floatingTickCount` and
    `targetPos` (names checked against the 1.12 mappings here), the client's rider reports, rendering. The in-game
    list in HANDOFF section A is ordered to find the worst first.
 2. **Keyboard use key.** Library ClickClaims sees mouse presses only. A player whose use is bound to a key can build
@@ -152,7 +158,7 @@ step into a hull (the rider check then moves you out) or can't land on an airshi
 | Stopgap mob steering | vanilla mobs only | `deckMobSteering`, `steerModdedMobs` |
 | Spawns inside hulls | refused | `noSpawnsInsideStructures` |
 | Crash blame | the pilot | (code) |
-| Wheel answers | on the action bar, no chat | (code) |
+| Wheel answers | a sound; the reason for a refusal goes to the log (#18) | (code) |
 | Sway | the gentle default; an airship resting on the ground doesn't sway (23 Dec) | `swayScale` |
 | Wheel spin | 6 degrees of wheel for each degree the ship turns | `wheelSpin` |
 | Airship crashes | on, at `crashSpeed` | `crashes` |

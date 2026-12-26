@@ -25,10 +25,10 @@ Spawning). A creative test world, flat or with an ocean nearby.
  4. Build a small boat on water: a hull of planks (5 wide, 9 long), a captain's
     wheel on it (craft: sticks around spruce planks; facing = the bow), a
     chest with a few items, stairs, a fence. Sneak + right-click the wheel with
-    an empty hand. Pass: "The ship (N blocks) is ready" on the action bar; the
+    an empty hand. Pass: a sound answers and the wheel can be taken; the
     boat is the same blocks, the water and the sea floor stayed behind.
  5. Build a raft touching a big pier or the shore cliff, try step 4. Pass:
-    refused ("touching a building or a tree?"), nothing changed.
+    refused with a sound (the reason is in the log), nothing changed.
  6. Right-click the wheel (sword in hand, Immersive Combat loaded). Pass: you
     take it, no swing. W/S/A/D steer and set speed, you stay standing, mouse
     look is free. Sneak lets go.
@@ -97,8 +97,8 @@ The notes below are from before that, kept for history.
   This environment can't reach Forge's maven. A real Forge build of PR #5's head
   (8c69c24, 74 tests) passed on Dec 19; this branch's head, with PR #2's toolchain
   merged in, still needs its own Forge build.
-- NOT RUN IN-GAME AT ALL. Nothing here proves players or mobs can stand on the
-  deck in Minecraft. Only the maths is proven.
+- RUN IN-GAME once, on Dec 26, by an agent: REVIEW.md section 1 says what was
+  seen and what wasn't.
 
 1. BUILD
 --------
