@@ -176,6 +176,13 @@ public final class StructureLedger implements LedgerDriver.Host {
                 ImmersiveVehicles.LOG.error("Could not write the ledger back after a refused assemble; the next autosave tries again", ex);
             }
         }
+        if (ok) {
+            try {
+                captured.wakeLiquids(world, source);
+            } catch (RuntimeException ex) {
+                ImmersiveVehicles.LOG.error("Water where a ship was built threw while it was told", ex);
+            }
+        }
         return ok;
     }
 

@@ -6,6 +6,7 @@ import com.bglandolt.immersivevehicles.core.Box;
 import com.bglandolt.immersivevehicles.core.DeckGeometry;
 import com.bglandolt.immersivevehicles.core.HiddenCells;
 import com.bglandolt.immersivevehicles.core.LedgerRules;
+import com.bglandolt.immersivevehicles.core.PlaceOrder;
 import com.bglandolt.immersivevehicles.core.SaveBudget;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBed;
@@ -325,6 +326,49 @@ public final class BlockStructure {
         return null;
     }
 
+    /** Whether the blocks of this palette number hang on others (torches, ladders, rails, carpets): set last. */
+    private boolean hangs(int n) {
+        return n <= palette.size() && !palette.get(n - 1).getMaterial().blocksMovement();
+    }
+
+    /**
+     * The shape a block here can be clicked by, structure-local (vanilla's outline), or null for its
+     * whole cell.
+     */
+    @Nullable
+    public Box selectionBox(int x, int y, int z) {
+        StructureBlockAccess access = new StructureBlockAccess(this);
+        BlockPos local = new BlockPos(x, y, z);
+        try {
+            AxisAlignedBB bb = getState(x, y, z).getActualState(access, local).getBoundingBox(access, local).offset(local);
+            return new Box(bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+        } catch (RuntimeException ex) {
+            return null; // some blocks expect a tile entity or a real world here
+        }
+    }
+
+    /**
+     * Tells the water (or lava) around the blocks that just left {@code origin}, so it flows into
+     * their place. They are taken out quietly, and water nobody tells stays as it is: a boat left a
+     * hole in the sea in its own shape, for good.
+     */
+    public void wakeLiquids(World world, BlockPos origin) {
+        for (int y = 0; y < grid.sizeY; y++) {
+            for (int z = 0; z < grid.sizeZ; z++) {
+                for (int x = 0; x < grid.sizeX; x++) {
+                    if (grid.get(x, y, z) == 0) continue;
+                    BlockPos p = origin.add(x, y, z);
+                    for (EnumFacing f : EnumFacing.VALUES) {
+                        BlockPos n = p.offset(f);
+                        if (world.isOutsideBuildHeight(n) || !world.isBlockLoaded(n)) continue;
+                        Block b = world.getBlockState(n).getBlock();
+                        if (b instanceof BlockLiquid || b instanceof IFluidBlock) world.neighborChanged(n, Blocks.AIR, p);
+                    }
+                }
+            }
+        }
+    }
+
     /** What {@link #placeInWorld} did. */
     public static final class PlaceResult {
         /** Positions this place changed, which an undo takes back out. */
@@ -355,49 +399,49 @@ public final class BlockStructure {
      * and the place carries on recording, so {@code r} always lists every position it changed.
      */
     public void placeInWorld(World world, BlockPos origin, PlaceResult r) {
-        for (int y = 0; y < grid.sizeY; y++) { // bottom up, so supports exist before what hangs on them
-            for (int z = 0; z < grid.sizeZ; z++) {
-                for (int x = 0; x < grid.sizeX; x++) {
-                    if (grid.get(x, y, z) == 0) continue;
-                    BlockPos p = origin.add(x, y, z);
-                    IBlockState want = getState(x, y, z);
-                    IBlockState before = world.getBlockState(p);
-                    try {
-                        world.setBlockState(p, want, QUIET);
-                    } catch (RuntimeException ex) {
-                        ImmersiveVehicles.LOG.error("Block {} at {} threw while being put back", want, p, ex);
-                        r.failedBlocks++;
-                    } finally {
-                        // Anything we changed is ours to take back out, even a block that turned
-                        // itself into another one as it was added (concrete powder next to water).
-                        // Leaving that behind after a failed place would copy the block.
-                        if (world.getBlockState(p) != before) r.placed.add(p);
-                    }
-                    IBlockState after = world.getBlockState(p);
-                    if (after.getBlock() != want.getBlock()) {
-                        r.failedBlocks++;
-                        continue;
-                    }
-                    NBTTagCompound tag = tiles.get(grid.index(x, y, z));
-                    if (tag != null) {
-                        TileEntity te = world.getTileEntity(p);
-                        if (te == null) {
-                            r.failedTiles++;
-                            continue;
-                        }
-                        try {
-                            NBTTagCompound copy = tag.copy();
-                            copy.setInteger("x", p.getX());
-                            copy.setInteger("y", p.getY());
-                            copy.setInteger("z", p.getZ());
-                            te.readFromNBT(copy);
-                            te.markDirty();
-                        } catch (RuntimeException ex) {
-                            // Half-read contents: not a copy we can keep. Everything goes back out.
-                            ImmersiveVehicles.LOG.error("Tile entity at {} threw while its data was put back", p, ex);
-                            r.failedTiles++;
-                        }
-                    }
+        for (int cell : PlaceOrder.of(grid, this::hangs)) { // supports before what hangs on them
+            int x = cell % grid.sizeX, z = cell / grid.sizeX % grid.sizeZ, y = cell / (grid.sizeX * grid.sizeZ);
+            boolean hanging = hangs(grid.get(x, y, z));
+            if (hanging && !r.ok()) break; // it will all be taken back out: no torch may drop off for nothing
+            BlockPos p = origin.add(x, y, z);
+            IBlockState want = getState(x, y, z);
+            IBlockState before = world.getBlockState(p);
+            boolean set = false;
+            try {
+                set = world.setBlockState(p, want, QUIET);
+            } catch (RuntimeException ex) {
+                ImmersiveVehicles.LOG.error("Block {} at {} threw while being put back", want, p, ex);
+                r.failedBlocks++;
+            } finally {
+                // Anything we changed is ours to take back out, even a block that turned
+                // itself into another one as it was added (concrete powder next to water).
+                // Leaving that behind after a failed place would copy the block.
+                if (world.getBlockState(p) != before) r.placed.add(p);
+            }
+            IBlockState after = world.getBlockState(p);
+            if (after.getBlock() != want.getBlock()) {
+                // A torch whose wall isn't aboard drops off as an item, as it does in the world: not a refusal.
+                if (!hanging || !set || after.getBlock() != Blocks.AIR) r.failedBlocks++;
+                continue;
+            }
+            NBTTagCompound tag = tiles.get(grid.index(x, y, z));
+            if (tag != null) {
+                TileEntity te = world.getTileEntity(p);
+                if (te == null) {
+                    r.failedTiles++;
+                    continue;
+                }
+                try {
+                    NBTTagCompound copy = tag.copy();
+                    copy.setInteger("x", p.getX());
+                    copy.setInteger("y", p.getY());
+                    copy.setInteger("z", p.getZ());
+                    te.readFromNBT(copy);
+                    te.markDirty();
+                } catch (RuntimeException ex) {
+                    // Half-read contents: not a copy we can keep. Everything goes back out.
+                    ImmersiveVehicles.LOG.error("Tile entity at {} threw while its data was put back", p, ex);
+                    r.failedTiles++;
                 }
             }
         }
@@ -512,15 +556,11 @@ public final class BlockStructure {
     /** Puts back the blocks (with their tile entity data) missing at {@code origin}. Returns how many. */
     public int fillMissing(World world, BlockPos origin) {
         List<BlockPos> filled = new ArrayList<>();
-        for (int y = 0; y < grid.sizeY; y++) {
-            for (int z = 0; z < grid.sizeZ; z++) {
-                for (int x = 0; x < grid.sizeX; x++) {
-                    if (grid.get(x, y, z) == 0) continue;
-                    BlockPos p = origin.add(x, y, z);
-                    if (world.getBlockState(p).getBlock() == getState(x, y, z).getBlock()) continue;
-                    if (setWithTile(world, p, x, y, z)) filled.add(p);
-                }
-            }
+        for (int cell : PlaceOrder.of(grid, this::hangs)) {
+            int x = cell % grid.sizeX, z = cell / grid.sizeX % grid.sizeZ, y = cell / (grid.sizeX * grid.sizeZ);
+            BlockPos p = origin.add(x, y, z);
+            if (world.getBlockState(p).getBlock() == getState(x, y, z).getBlock()) continue;
+            if (setWithTile(world, p, x, y, z)) filled.add(p);
         }
         for (BlockPos p : filled) exactState(world, p, origin);
         for (BlockPos p : filled) world.notifyNeighborsOfStateChange(p, world.getBlockState(p).getBlock(), false);

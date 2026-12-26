@@ -1,5 +1,6 @@
 package com.bglandolt.immersivevehicles.client;
 
+import com.bglandolt.immersivevehicles.core.CellTrace;
 import com.bglandolt.immersivevehicles.core.HelmMotion;
 import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.Vec3;
@@ -130,84 +131,19 @@ public final class HelmClient {
             Pose pose = deck.getPose();
             Vec3 e = pose.local(new Vec3(eye.x, eye.y, eye.z));
             Vec3 d = pose.localVec(new Vec3(look.x, look.y, look.z));
-            int[] cell = firstCell(deck.getStructure(), e, d, REACH);
+            BlockStructure structure = deck.getStructure();
+            CellTrace.Hit cell = CellTrace.first(structure.grid(), structure::selectionBox, e, d, REACH);
             if (cell == null) continue;
-            double t = slab(e, d, cell[0], cell[1], cell[2]);
-            if (t < 0) t = 0;
-            if (best == null || t < best.distance) {
+            if (best == null || cell.distance < best.distance) {
                 best = new Hit();
                 best.deck = deck;
-                best.x = cell[0];
-                best.y = cell[1];
-                best.z = cell[2];
-                best.distance = t;
+                best.x = cell.x;
+                best.y = cell.y;
+                best.z = cell.z;
+                best.distance = cell.distance;
             }
         }
         return best;
-    }
-
-    /** First non-air cell of the structure the ray (o + t d) passes through, for t up to {@code reach}; or null. */
-    @Nullable
-    static int[] firstCell(BlockStructure s, Vec3 o, Vec3 d, double reach) {
-        double t0 = slabEnter(o, d, s.sizeX(), s.sizeY(), s.sizeZ());
-        if (t0 < 0 || t0 > reach) return null;
-        double px = o.x + d.x * t0, py = o.y + d.y * t0, pz = o.z + d.z * t0;
-        int x = clampCell(px, d.x, s.sizeX()), y = clampCell(py, d.y, s.sizeY()), z = clampCell(pz, d.z, s.sizeZ());
-        int sx = d.x > 0 ? 1 : -1, sy = d.y > 0 ? 1 : -1, sz = d.z > 0 ? 1 : -1;
-        double dx = Math.abs(d.x) < 1e-12 ? Double.MAX_VALUE : Math.abs(1 / d.x);
-        double dy = Math.abs(d.y) < 1e-12 ? Double.MAX_VALUE : Math.abs(1 / d.y);
-        double dz = Math.abs(d.z) < 1e-12 ? Double.MAX_VALUE : Math.abs(1 / d.z);
-        double nx = Math.abs(d.x) < 1e-12 ? Double.MAX_VALUE : t0 + ((sx > 0 ? x + 1 - px : px - x) * dx);
-        double ny = Math.abs(d.y) < 1e-12 ? Double.MAX_VALUE : t0 + ((sy > 0 ? y + 1 - py : py - y) * dy);
-        double nz = Math.abs(d.z) < 1e-12 ? Double.MAX_VALUE : t0 + ((sz > 0 ? z + 1 - pz : pz - z) * dz);
-        double t = t0;
-        while (t <= reach && x >= 0 && y >= 0 && z >= 0 && x < s.sizeX() && y < s.sizeY() && z < s.sizeZ()) {
-            if (s.grid().get(x, y, z) != 0) return new int[]{x, y, z};
-            if (nx <= ny && nx <= nz) { t = nx; nx += dx; x += sx; }
-            else if (ny <= nz) { t = ny; ny += dy; y += sy; }
-            else { t = nz; nz += dz; z += sz; }
-        }
-        return null;
-    }
-
-    private static int clampCell(double p, double d, int size) {
-        int c = (int) Math.floor(p);
-        if (d < 0 && p == Math.floor(p)) c--; // entering through a far face going backwards
-        return Math.max(0, Math.min(size - 1, c));
-    }
-
-    /** Where the ray enters the box (0,0,0)-(sx,sy,sz): 0 if it starts inside, -1 if it misses. */
-    static double slabEnter(Vec3 o, Vec3 d, int sx, int sy, int sz) {
-        double t0 = 0, t1 = Double.MAX_VALUE;
-        double[] os = {o.x, o.y, o.z}, ds = {d.x, d.y, d.z}, hi = {sx, sy, sz};
-        for (int i = 0; i < 3; i++) {
-            if (Math.abs(ds[i]) < 1.0E-12) {
-                if (os[i] < 0 || os[i] > hi[i]) return -1;
-                continue;
-            }
-            double a = -os[i] / ds[i], b = (hi[i] - os[i]) / ds[i];
-            t0 = Math.max(t0, Math.min(a, b));
-            t1 = Math.min(t1, Math.max(a, b));
-            if (t0 > t1) return -1;
-        }
-        return t0;
-    }
-
-    /** Distance along the ray (o + t d, d a unit vector) to the unit cell at (x, y, z), or -1. */
-    static double slab(Vec3 o, Vec3 d, int x, int y, int z) {
-        double t0 = 0, t1 = Double.MAX_VALUE;
-        double[] os = {o.x, o.y, o.z}, ds = {d.x, d.y, d.z}, lo = {x, y, z};
-        for (int i = 0; i < 3; i++) {
-            if (Math.abs(ds[i]) < 1.0E-12) {
-                if (os[i] < lo[i] || os[i] > lo[i] + 1) return -1;
-                continue;
-            }
-            double a = (lo[i] - os[i]) / ds[i], b = (lo[i] + 1 - os[i]) / ds[i];
-            t0 = Math.max(t0, Math.min(a, b));
-            t1 = Math.min(t1, Math.max(a, b));
-            if (t0 > t1) return -1;
-        }
-        return t0;
     }
 
     /** The structure this client's player holds the wheel of, or null. */

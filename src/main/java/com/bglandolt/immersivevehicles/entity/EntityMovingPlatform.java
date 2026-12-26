@@ -13,6 +13,7 @@ import com.bglandolt.immersivevehicles.core.RiderCheck;
 import com.bglandolt.immersivevehicles.core.Pose;
 import com.bglandolt.immersivevehicles.core.TerrainCollision;
 import com.bglandolt.immersivevehicles.core.Vec3;
+import com.bglandolt.immersivevehicles.core.WheelHold;
 import com.bglandolt.immersivevehicles.deck.DeckRegistry;
 import com.bglandolt.immersivevehicles.deck.McBox;
 import com.bglandolt.immersivevehicles.deck.McTerrain;
@@ -1058,8 +1059,6 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
     public static final class Helm {
         /** Reach to take a wheel, from the eyes, in the structure's frame (vanilla's 4.5 plus lag slack). */
         static final double TAKE_REACH = 6.0;
-        /** Let go when the helmsman's feet are further than this from the held wheel (knocked away). */
-        static final double KEEP_REACH = 3.0;
         /** Let go after this many ticks with the helmsman not on the structure. */
         static final int UNSUPPORTED_TICKS = 20;
         /** A still structure's pose is re-sent this often (ticks); a moving one every tick. */
@@ -1197,12 +1196,9 @@ public class EntityMovingPlatform extends Entity implements IEntityAdditionalSpa
                     && heldWheel >= 0 && heldWheel < wheels.size() && !((EntityPlayerMP) p).isSpectator();
             if (keep) {
                 int[] w = wheels.get(heldWheel);
-                Vec3 feet = pose.local(new Vec3(p.posX, p.posY, p.posZ));
-                double dx = feet.x - (w[0] + 0.5), dz = feet.z - (w[2] + 0.5);
-                if (dx * dx + dz * dz > KEEP_REACH * KEEP_REACH || Math.abs(feet.y - w[1]) > KEEP_REACH) keep = false;
-            }
-            if (keep) {
-                if (PoseCarry.isOnOrAbove(d.geometry, pose, McBox.of(p.getEntityBoundingBox()), 2.0)) unsupportedSince = -1;
+                Vec3 feet = WheelHold.feet(d.riders.get(id), now, pose, new Vec3(p.posX, p.posY, p.posZ));
+                keep = WheelHold.inReach(feet, w[0], w[1], w[2]);
+                if (WheelHold.aboard(d.geometry, feet, p.width, p.height)) unsupportedSince = -1;
                 else if (unsupportedSince < 0) unsupportedSince = now;
                 else if (now - unsupportedSince > UNSUPPORTED_TICKS) keep = false;
             }

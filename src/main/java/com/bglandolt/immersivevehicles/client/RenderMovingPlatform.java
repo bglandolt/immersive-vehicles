@@ -89,6 +89,7 @@ public class RenderMovingPlatform extends Render<EntityMovingPlatform> {
 
     @Override
     public void doRender(EntityMovingPlatform deck, double x, double y, double z, float entityYaw, float partialTicks) {
+        DeckDrawer.drawn(deck);
         Lists lists = LISTS.get(deck);
         if (lists == null || lists.structure != deck.getStructure()) {
             if (lists != null) GLAllocation.deleteDisplayLists(lists.base, lists.count());
