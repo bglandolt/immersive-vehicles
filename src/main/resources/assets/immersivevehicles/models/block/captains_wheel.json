@@ -83,15 +83,19 @@
       ],
       "faces": {
         "north": {
+          "uv": [2, 0, 14, 1],
           "texture": "#planks"
         },
         "south": {
+          "uv": [2, 0, 14, 1],
           "texture": "#planks"
         },
         "east": {
+          "uv": [6.5, 0, 7.5, 1],
           "texture": "#planks"
         },
         "west": {
+          "uv": [6.5, 0, 7.5, 1],
           "texture": "#planks"
         },
         "up": {
