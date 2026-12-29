@@ -19,6 +19,8 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.BlockPos;
@@ -107,6 +109,9 @@ public final class VehicleBuilder {
         DeckGeometry geometry = structure.buildGeometry(world);
         if (geometry == null) throw new Refused("Nothing solid in this ship to stand on.");
         checkSaveSize(structure, "This ship");
+        for (long c : found.cells) {
+            checkMayEdit(player, new BlockPos(FloodFill.unpackX(c), FloodFill.unpackY(c), FloodFill.unpackZ(c)));
+        }
         // Asked last, once every other check has passed: other mods act on a break event as it is posted (ToroQuest
         // counts it as vandalism in a village), so a ship refused for another reason mustn't have posted any.
         if (IVConfig.askProtectionMods) {
@@ -128,6 +133,17 @@ public final class VehicleBuilder {
             throw new Refused("The world refused the ship; nothing was changed.");
         }
         return structure.blockCount();
+    }
+
+    /**
+     * Vanilla's own rules, which no break or place event covers: the server's spawn protection, the
+     * world border, and adventure mode.
+     */
+    private static void checkMayEdit(EntityPlayerMP player, BlockPos p) throws Refused {
+        if (!player.world.isBlockModifiable(player, p) || !player.canPlayerEdit(p, EnumFacing.UP, ItemStack.EMPTY)) {
+            throw new Refused(String.format("You may not build at %d %d %d (spawn protection, the world border or adventure mode).",
+                    p.getX(), p.getY(), p.getZ()));
+        }
     }
 
     /**
@@ -207,6 +223,13 @@ public final class VehicleBuilder {
         if (blocked != null) {
             throw new Refused(String.format("Can't put it back: something is in the way at %d %d %d.",
                     blocked.getX(), blocked.getY(), blocked.getZ()));
+        }
+        if (asker != null) {
+            for (int y = 0; y < placed.sizeY(); y++)
+                for (int z = 0; z < placed.sizeZ(); z++)
+                    for (int x = 0; x < placed.sizeX(); x++) {
+                        if (placed.grid().get(x, y, z) != 0) checkMayEdit(asker, at.add(x, y, z));
+                    }
         }
         if (asker != null && IVConfig.askProtectionMods) {
             for (int y = 0; y < placed.sizeY(); y++)
