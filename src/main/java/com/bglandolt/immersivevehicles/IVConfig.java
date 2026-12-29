@@ -77,8 +77,9 @@ public final class IVConfig {
             "minecraft:ice", "minecraft:packed_ice", "minecraft:frosted_ice", "minecraft:waterlily", "minecraft:reeds",
             "minecraft:cactus", "minecraft:vine", "minecraft:brown_mushroom", "minecraft:red_mushroom", "minecraft:sapling"};
 
-    @Config.Comment({"Ask other mods (land claims, spawn protection, villages) before taking a ship's blocks out of the world",
-            "or putting them back from the wheel, as if the player broke and placed each one. Refused anywhere: nothing changes."})
+    @Config.Comment({"Ask other mods (land claims, villages) before taking a ship's blocks out of the world",
+            "or putting them back from the wheel, as if the player broke and placed each one. Refused anywhere: nothing changes.",
+            "Spawn protection, the world border and adventure mode are always respected."})
     public static boolean askProtectionMods = true;
 
     @Config.Comment({"Chests (and ender chests) on a moving structure open with a right-click while it moves or stands."})
